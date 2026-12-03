@@ -2,7 +2,7 @@ import csv
 import time
 from datetime import datetime
 
-from . import config, database, outreach, warmup
+from . import config, database
 from .llm import check_spam_score, generate_email
 from .sender import send_email, wrap_in_html
 from .suppressions import is_suppressed
@@ -42,20 +42,8 @@ def log_send(email: str, status: str, subject: str = "") -> None:
 
 
 def batch_daily_limit() -> int:
-    """Daily cap for the CLI sender, including any active warm-up curve."""
-    try:
-        senders = outreach.load_state().get("senders") or []
-    except Exception:  # noqa: BLE001 - the CLI must still run if the store is unreadable
-        senders = []
-    if not senders:
-        return config.DAILY_LIMIT
-    account = str(config.SMTP_USER or "").strip().lower()
-    sender = next(
-        (item for item in senders if str(item.get("email") or "").lower() == account),
-        senders[0],
-    )
-    cap = warmup.effective_daily_cap(sender)
-    return cap if cap > 0 else config.DAILY_LIMIT
+    # batch sender has no sender record; DAILY_LIMIT and its min-15 floor are unchanged.
+    return int(config.DAILY_LIMIT)
 
 
 def main() -> None:
