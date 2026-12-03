@@ -53,6 +53,82 @@ def test_warmup_disabled_returns_full_limit():
     assert warmup.warmup_days_remaining(sender) == 0
 
 
+def test_warmup_daily_limit_zero_uses_curve_value():
+    assert warmup.effective_daily_cap(_sender(0, daily_limit=0)) == 5
+    assert warmup.effective_daily_cap(_sender(3, daily_limit=0)) == 18
+    # Once the curve is complete, the 0 ("no cap") sentinel is restored.
+    assert warmup.effective_daily_cap(_sender(400, daily_limit=0)) == 0
+
+
+def test_warmup_daily_limit_zero_sender_is_capped(monkeypatch):
+    started = datetime.now(timezone.utc).isoformat()
+    state = outreach._normalise(
+        {
+            "settings": {"hourly_limit": 100, "daily_limit": 500},
+            "senders": [
+                {
+                    "id": "snd_1",
+                    "email": "sender@example.com",
+                    "provider": "smtp",
+                    "host": "smtp.example.com",
+                    "password": "x",
+                    "timezone": "UTC",
+                    "hourly_limit": 0,
+                    "daily_limit": 0,
+                    "warmup_started_at": started,
+                    "warmup_disabled": False,
+                }
+            ],
+            "templates": [{"id": "tpl_1", "subject": "Hi", "body": "Body"}],
+            "campaigns": [
+                {
+                    "id": "cmp_1",
+                    "status": "running",
+                    "sender_id": "snd_1",
+                    "template_id": "tpl_1",
+                    "timezone": "UTC",
+                    "hourly_limit": 100,
+                    "daily_limit": 500,
+                    "work_start_hour": 0,
+                    "work_end_hour": 24,
+                    "weekdays_only": False,
+                    "delay_min_minutes": 1,
+                    "delay_max_minutes": 1,
+                }
+            ],
+            "recipients": [
+                {
+                    "id": f"rcp_{index}",
+                    "campaign_id": "cmp_1",
+                    "email": f"rcp_{index}@example.com",
+                    "status": "queued",
+                    "sent_at": "",
+                    "created_at": started,
+                }
+                for index in range(10)
+            ],
+            "events": [],
+        }
+    )
+    monkeypatch.setattr(outreach, "_mutate", lambda mutator: mutator(state))
+
+    claimed = 0
+    for _ in range(10):
+        claims = outreach.claim_due()
+        claimed += len(claims)
+        for claim in claims:
+            recipient = next(
+                item
+                for item in state["recipients"]
+                if item["id"] == claim["recipient"]["id"]
+            )
+            recipient["status"] = "sent"
+            recipient["sent_at"] = outreach._iso()
+
+    assert claimed == 5
+    assert sum(item["status"] == "sent" for item in state["recipients"]) == 5
+
+
 def test_existing_sender_without_field_uses_full_limit():
     sender = {"email": "old@example.com", "daily_limit": 15}
 
@@ -113,3 +189,21 @@ def test_preflight_warmup_detail_includes_cap(monkeypatch):
     assert check["severity"] == "warn"
     assert "12 day(s) remaining" in check["detail"]
     assert "cap reduced to 5/day" in check["detail"]
+
+    zero_sender = _sender(
+        0,
+        daily_limit=0,
+        provider="zoho",
+        dkim_selector="zoho",
+    )
+    zero_summary = preflight.preflight_summary(
+        preflight.build_preflight(cfg, zero_sender, [{"email": "lead@example.com"}])
+    )
+    zero_check = next(
+        item for item in zero_summary["checks"] if item["id"] == "warmup"
+    )
+
+    assert zero_check["severity"] == "warn"
+    assert "12 day(s) remaining" in zero_check["detail"]
+    assert "cap set to 5/day by the warm-up curve" in zero_check["detail"]
+    assert "no explicit daily_limit" in zero_check["detail"]

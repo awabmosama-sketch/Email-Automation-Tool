@@ -176,18 +176,28 @@ def build_preflight(
     )
 
     warmup_running = warmup.warmup_active(sender)
+    if warmup_running:
+        remaining = warmup.warmup_days_remaining(sender)
+        cap = warmup.effective_daily_cap(sender)
+        if warmup._daily_limit(sender) == 0:
+            warmup_detail = (
+                "Warm-up active — "
+                f"{remaining} day(s) remaining, cap set to {cap}/day by the "
+                "warm-up curve (sender has no explicit daily_limit)."
+            )
+        else:
+            warmup_detail = (
+                "Warm-up active — "
+                f"{remaining} day(s) remaining, cap reduced to {cap}/day."
+            )
+    else:
+        warmup_detail = "No warm-up period is pending."
     checks.append(
         Check(
             id="warmup",
             severity="warn" if warmup_running else "ok",
             title="Domain warm-up",
-            detail=(
-                "Warm-up active — "
-                f"{warmup.warmup_days_remaining(sender)} day(s) remaining, "
-                f"cap reduced to {warmup.effective_daily_cap(sender)}/day."
-                if warmup_running
-                else "No warm-up period is pending."
-            ),
+            detail=warmup_detail,
             fix_hint=(
                 "Keep daily volume low until the warm-up period finishes."
                 if warmup_running

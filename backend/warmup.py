@@ -56,7 +56,12 @@ def effective_daily_cap(sender: dict[str, Any]) -> int:
     days = _days_elapsed(sender)
     if days is None or days >= len(WARMUP_CURVE):
         return limit
-    return min(limit, WARMUP_CURVE[days])
+    curve_value = WARMUP_CURVE[days]
+    if limit == 0:
+        # 0 means "no daily cap" everywhere else. During warm-up it must not
+        # bypass the safety rail, so the curve supplies the cap instead.
+        return curve_value
+    return min(limit, curve_value)
 
 
 def warmup_active(sender: dict[str, Any]) -> bool:
