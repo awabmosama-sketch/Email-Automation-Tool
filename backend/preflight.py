@@ -12,7 +12,7 @@ import logging
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
-from . import deliverability
+from . import deliverability, warmup
 
 logger = logging.getLogger(__name__)
 
@@ -30,14 +30,6 @@ class Check:
 
 def _text(value: Any) -> str:
     return str(value or "").strip()
-
-
-def _warmup_days(sender: dict[str, Any]) -> int:
-    """T2 adds warmup_days_remaining; older senders are treated as warmed."""
-    try:
-        return max(0, int(sender.get("warmup_days_remaining") or 0))
-    except (TypeError, ValueError):
-        return 0
 
 
 def _domain(cfg: Any, sender: dict[str, Any]) -> str:
@@ -183,20 +175,22 @@ def build_preflight(
         )
     )
 
-    warmup = _warmup_days(sender)
+    warmup_running = warmup.warmup_active(sender)
     checks.append(
         Check(
             id="warmup",
-            severity="warn" if warmup > 0 else "ok",
+            severity="warn" if warmup_running else "ok",
             title="Domain warm-up",
             detail=(
-                f"{warmup} warm-up day(s) remain for this sender."
-                if warmup > 0
+                "Warm-up active — "
+                f"{warmup.warmup_days_remaining(sender)} day(s) remaining, "
+                f"cap reduced to {warmup.effective_daily_cap(sender)}/day."
+                if warmup_running
                 else "No warm-up period is pending."
             ),
             fix_hint=(
                 "Keep daily volume low until the warm-up period finishes."
-                if warmup > 0
+                if warmup_running
                 else None
             ),
         )

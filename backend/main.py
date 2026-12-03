@@ -2,7 +2,7 @@ import csv
 import time
 from datetime import datetime
 
-from . import config, database
+from . import config, database, outreach, warmup
 from .llm import check_spam_score, generate_email
 from .sender import send_email, wrap_in_html
 from .suppressions import is_suppressed
@@ -41,14 +41,32 @@ def log_send(email: str, status: str, subject: str = "") -> None:
         writer.writerow([datetime.now().isoformat(), email, status, subject])
 
 
+def batch_daily_limit() -> int:
+    """Daily cap for the CLI sender, including any active warm-up curve."""
+    try:
+        senders = outreach.load_state().get("senders") or []
+    except Exception:  # noqa: BLE001 - the CLI must still run if the store is unreadable
+        senders = []
+    if not senders:
+        return config.DAILY_LIMIT
+    account = str(config.SMTP_USER or "").strip().lower()
+    sender = next(
+        (item for item in senders if str(item.get("email") or "").lower() == account),
+        senders[0],
+    )
+    cap = warmup.effective_daily_cap(sender)
+    return cap if cap > 0 else config.DAILY_LIMIT
+
+
 def main() -> None:
     config.validate_config()
     ensure_log_file()
 
     contacts = load_contacts()
+    daily_limit = batch_daily_limit()
     print("\nLoaded " + str(len(contacts)) + " contacts")
     print("Storage: " + ("Neon PostgreSQL" if database.is_configured() else str(config.CONTACTS_FILE)))
-    print("Daily limit: " + str(config.DAILY_LIMIT))
+    print("Daily limit: " + str(daily_limit))
     print("Delay: " + str(config.DELAY_BETWEEN_EMAILS) + "s")
     if not config.APP_BASE_URL:
         print("APP_BASE_URL is not set: emails will not include an unsubscribe link.")
@@ -59,7 +77,7 @@ def main() -> None:
     failed = 0
 
     for i, contact in enumerate(contacts, start=1):
-        if sent >= config.DAILY_LIMIT:
+        if sent >= daily_limit:
             print("\nDaily limit reached. Stopping.")
             break
 
@@ -110,7 +128,7 @@ def main() -> None:
             log_send(email, "failed", subject)
             failed += 1
 
-        if i < len(contacts) and sent < config.DAILY_LIMIT:
+        if i < len(contacts) and sent < daily_limit:
             time.sleep(config.DELAY_BETWEEN_EMAILS)
 
     print("\n" + "=" * 45)

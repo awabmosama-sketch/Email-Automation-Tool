@@ -24,6 +24,7 @@ from . import config
 from . import database
 from . import documents as document_store
 from . import outreach
+from . import warmup
 from .credential_crypto import CredentialDecryptError
 from . import sheets
 from . import suppressions
@@ -382,6 +383,8 @@ class SenderRequest(BaseModel):
     timezone: str = Field(default="UTC", max_length=80)
     hourly_limit: int | None = Field(default=None, ge=0, le=1000)
     daily_limit: int | None = Field(default=None, ge=0, le=10000)
+    warmup_started_at: str | None = Field(default=None, max_length=40)
+    warmup_disabled: bool = False
 
 
 class SenderTestRequest(BaseModel):
@@ -802,6 +805,11 @@ def auth_logout() -> JSONResponse:
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
+    try:
+        senders = outreach.load_state().get("senders") or []
+    except Exception:  # noqa: BLE001 - health must answer even with a bad store
+        senders = []
+    default_sender = senders[0] if senders else {"daily_limit": config.DAILY_LIMIT}
     return {
         "status": "ok",
         "service": "email-automation",
@@ -816,6 +824,8 @@ def health() -> dict[str, Any]:
         "google_sheets_configured": bool(config.GOOGLE_SHEETS_API_KEY),
         "queue_worker_enabled": config.QUEUE_WORKER_ENABLED,
         "cron_secret_configured": bool(config.QUEUE_TICK_SECRET),
+        "warmup_active": warmup.warmup_active(default_sender),
+        "effective_daily_cap": warmup.effective_daily_cap(default_sender),
     }
 
 

@@ -25,7 +25,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
-from . import config, credential_crypto, database, suppressions
+from . import config, credential_crypto, database, suppressions, warmup
 from .sender import send_account_email, wrap_in_html
 from .sheets import TARGET_FIELDS
 from .unsubscribe import build_unsubscribe_url
@@ -218,6 +218,23 @@ def _float(value: Any, default: float, minimum: float, maximum: float) -> float:
     except (TypeError, ValueError):
         number = default
     return max(minimum, min(maximum, number))
+
+
+def _bool(value: Any, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _warmup_timestamp(value: Any) -> str | None:
+    if value is None or str(value).strip() == "":
+        return None
+    parsed = _parse_dt(value)
+    if parsed is None:
+        raise OutreachError("warmup_started_at must be a valid ISO timestamp.")
+    return _iso(parsed)
 
 
 def _sending_limits(state: dict[str, Any]) -> dict[str, int]:
@@ -459,6 +476,10 @@ def public_sender(sender: dict[str, Any]) -> dict[str, Any]:
     view = {key: value for key, value in sender.items() if key != "password"}
     view["has_password"] = bool(sender.get("password"))
     view["domain"] = (sender.get("email") or "").rsplit("@", 1)[-1].lower()
+    # Older JSON rows have no warm-up fields; expose the defaults without
+    # writing them back, so a pre-migration sender keeps full volume.
+    view.setdefault("warmup_started_at", None)
+    view.setdefault("warmup_disabled", False)
     return view
 
 
@@ -466,7 +487,7 @@ def _sender_caps_allow(
     state: dict[str, Any], sender: dict[str, Any], now: datetime
 ) -> bool:
     hourly_cap = int(sender.get("hourly_limit") or 0)
-    daily_cap = int(sender.get("daily_limit") or 0)
+    daily_cap = warmup.effective_daily_cap(sender)
     if not hourly_cap and not daily_cap:
         return True
     sender_id = sender.get("id")
@@ -1221,6 +1242,13 @@ def _clean_sender(payload: dict[str, Any], existing: dict[str, Any] | None = Non
     dmarc_policy = _sender_dns_value(payload, existing, "dmarc_policy", provider).strip().lower()
     if dmarc_policy and dmarc_policy not in DMARC_POLICIES:
         dmarc_policy = "none"
+    warmup_disabled = _bool(
+        payload.get("warmup_disabled", existing.get("warmup_disabled", False))
+    )
+    if "warmup_started_at" in payload:
+        warmup_started_at = _warmup_timestamp(payload.get("warmup_started_at"))
+    else:
+        warmup_started_at = existing.get("warmup_started_at")
     return {
         "email": email,
         "name": name,
@@ -1236,6 +1264,8 @@ def _clean_sender(payload: dict[str, Any], existing: dict[str, Any] | None = Non
         ).strip().lower()[:100],
         "spf_include": spf_include,
         "dmarc_policy": dmarc_policy,
+        "warmup_started_at": warmup_started_at,
+        "warmup_disabled": warmup_disabled,
         "timezone": str(payload.get("timezone", existing.get("timezone", "UTC")) or "UTC"),
         "hourly_limit": _int(payload.get("hourly_limit", existing.get("hourly_limit", 0)), 0, 0, 100),
         "daily_limit": _int(payload.get("daily_limit", existing.get("daily_limit", 0)), 0, 0, 1000),
@@ -1251,6 +1281,11 @@ def create_sender(payload: dict[str, Any]) -> dict[str, Any]:
     def mutator(state: dict[str, Any]) -> dict[str, Any]:
         if any(item.get("email") == sender["email"] for item in state["senders"]):
             raise OutreachError("A sender with this email already exists.", 409)
+        # New senders start the warm-up clock unless the caller explicitly
+        # disables warm-up. Existing rows are never backfilled: a missing
+        # warmup_started_at means "already warmed".
+        if not sender.get("warmup_started_at") and not sender.get("warmup_disabled"):
+            sender["warmup_started_at"] = now
         sender.update({"id": _new_id("snd"), "created_at": now, "updated_at": now})
         state["senders"].append(sender)
         return public_sender(sender)

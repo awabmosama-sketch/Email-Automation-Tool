@@ -107,6 +107,40 @@ CREATE INDEX IF NOT EXISTS records_campaign_idx
 _pool: ConnectionPool | None = None
 _pool_lock = threading.Lock()
 
+SENDER_WARMUP_COLUMNS = (
+    ("warmup_started_at", "TIMESTAMPTZ"),
+    ("warmup_disabled", "BOOLEAN NOT NULL DEFAULT FALSE"),
+)
+
+
+def _migrate_sender_warmup_columns(connection) -> None:
+    """Adds the warm-up columns to a relational senders table, if one exists.
+
+    The live campaign stack stores senders as JSON documents, where a missing
+    field already reads as ``null``/``false``. Older deployments may still have
+    a ``senders`` table; this keeps that table forward-compatible. The
+    information_schema check makes the migration additive and idempotent, and
+    the no-op path keeps the JSON-only schema untouched.
+    """
+    table = connection.execute(
+        "SELECT 1 FROM information_schema.tables "
+        "WHERE table_schema = current_schema() AND table_name = 'senders'"
+    ).fetchone()
+    if not table:
+        return
+    present = {
+        row["column_name"]
+        for row in connection.execute(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name = 'senders'"
+        ).fetchall()
+    }
+    for name, definition in SENDER_WARMUP_COLUMNS:
+        if name not in present:
+            connection.execute(
+                f"ALTER TABLE senders ADD COLUMN IF NOT EXISTS {name} {definition}"
+            )
+
 
 def is_configured() -> bool:
     return bool(config.DATABASE_URL)
@@ -135,6 +169,7 @@ def _get_pool() -> ConnectionPool:
             pool.open(wait=True, timeout=15)
             with pool.connection() as connection:
                 connection.execute(SCHEMA)
+                _migrate_sender_warmup_columns(connection)
         except Exception:
             pool.close()
             raise
