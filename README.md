@@ -139,7 +139,7 @@ The dashboard can:
 .\venv\Scripts\python.exe -m backend.main
 ```
 
-The dashboard and the batch sender both observe `DAILY_LIMIT` (default 15, minimum 15) by counting today's successful sends in Neon or `.local-data/sent_log.csv`. The batch sender also validates contacts and checks spam scores.
+The batch sender and the general composer observe `DAILY_LIMIT` (default 15, minimum 15) by counting today's successful sends in Neon or `.local-data/sent_log.csv`; the campaign queue instead uses each sender's and campaign's own caps (see **Sender warm-up** below). The batch sender also validates contacts and checks spam scores.
 
 ## Deliverability Requirements
 
@@ -174,6 +174,12 @@ Open <http://127.0.0.1:8000/campaigns> (the **Campaigns** button lives in the co
 - **Brands** — reusable domain, description, and signature.
 - **Templates** — subject/body with `{{First Name}}`, `{{Position}}`, `{{Company Name}}`, `{{signature}}`, and other placeholders. An optional AI prompt is used only when the campaign enables AI personalisation.
 - **Campaigns** — each campaign is isolated: its own Google Sheet URL/tab/gid, column mapping, template, brand, sender, timezone, hourly cap, daily cap, randomised delay window (default 4–12 minutes), working hours, and weekday-only flag.
+
+### Sender warm-up
+
+New senders start a 12-day warm-up clock (`warmup_started_at`) and follow the shared curve `5, 8, 12, 18, 25, 35, 50, 70, 100, 150, 200, 300` messages/day. The effective cap is the lower of the sender's own `daily_limit` and the curve's value for the day; a sender with `daily_limit = 0` ("no cap") is still held to the curve while warming up, then returns to unlimited once the curve is complete. Senders created before warm-up existed (no timestamp) are treated as already warmed, so their behavior does not change.
+
+Tick **Skip warm-up** in a sender's Limits step (or send `warmup_disabled` through the API) to disable the ramp. Sender cards show the active cap and remaining days, `/api/health` exposes `warmup_active` and `effective_daily_cap`, and `/api/preflight` explains whether the cap came from the curve or from an explicit daily limit. The batch CLI sender (`backend.main`) still uses `DAILY_LIMIT`, not the per-sender curve.
 
 ### Upgrading from a pre-SESSION_SECRET deploy
 

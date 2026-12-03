@@ -480,6 +480,11 @@ def public_sender(sender: dict[str, Any]) -> dict[str, Any]:
     # writing them back, so a pre-migration sender keeps full volume.
     view.setdefault("warmup_started_at", None)
     view.setdefault("warmup_disabled", False)
+    # Keep the curve in one place: clients render these values instead of
+    # re-deriving the cap, so the API and the queue can never disagree.
+    view["warmup_active"] = warmup.warmup_active(sender)
+    view["warmup_days_remaining"] = warmup.warmup_days_remaining(sender)
+    view["effective_daily_cap"] = warmup.effective_daily_cap(sender)
     return view
 
 

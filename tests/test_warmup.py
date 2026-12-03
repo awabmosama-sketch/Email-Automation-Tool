@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+from backend import app as app_module
 from backend import outreach, preflight, warmup
 
 
@@ -157,6 +158,64 @@ def test_new_sender_defaults_warmup_started_at_to_now(monkeypatch):
     assert abs((datetime.now(timezone.utc) - started).total_seconds()) < 10
     assert created["warmup_disabled"] is False
     assert state["senders"][0]["warmup_started_at"] == created["warmup_started_at"]
+
+
+def test_public_sender_includes_warmup_view():
+    view = outreach.public_sender(
+        _sender(0, id="snd_1", password="secret", daily_limit=0)
+    )
+
+    assert "password" not in view
+    assert view["warmup_started_at"]
+    assert view["warmup_active"] is True
+    assert view["warmup_days_remaining"] == len(warmup.WARMUP_CURVE)
+    assert view["effective_daily_cap"] == 5
+
+    legacy = outreach.public_sender({"email": "old@example.com", "daily_limit": 15})
+    assert legacy["warmup_started_at"] is None
+    assert legacy["warmup_disabled"] is False
+    assert legacy["warmup_active"] is False
+    assert legacy["warmup_days_remaining"] == 0
+    assert legacy["effective_daily_cap"] == 15
+
+    skipped = outreach.public_sender(_sender(0, warmup_disabled=True))
+    assert skipped["warmup_active"] is False
+    assert skipped["effective_daily_cap"] == 15
+
+
+def test_new_sender_with_warmup_disabled_has_no_clock(monkeypatch):
+    state = outreach._normalise({})
+    monkeypatch.setattr(outreach, "_mutate", lambda mutator: mutator(state))
+    monkeypatch.setattr(outreach.credential_crypto, "encrypt", lambda value: "encrypted")
+
+    created = outreach.create_sender(
+        {
+            "email": "new@example.com",
+            "provider": "smtp",
+            "host": "smtp.example.com",
+            "password": "app-password",
+            "daily_limit": 15,
+            "warmup_disabled": True,
+        }
+    )
+
+    assert created["warmup_disabled"] is True
+    assert created["warmup_started_at"] is None
+    assert warmup.warmup_active(created) is False
+    assert warmup.effective_daily_cap(created) == 15
+
+
+def test_health_reports_warmup_cap(monkeypatch):
+    monkeypatch.setattr(
+        app_module.outreach,
+        "load_state",
+        lambda: {"senders": [_sender(0, daily_limit=0)]},
+    )
+
+    payload = app_module.health()
+
+    assert payload["warmup_active"] is True
+    assert payload["effective_daily_cap"] == 5
 
 
 def test_preflight_warmup_detail_includes_cap(monkeypatch):

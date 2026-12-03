@@ -465,10 +465,15 @@
                 <label>Sender hourly cap <span class="optional">(0 = unlimited)</span>
                   <input id="sender-hourly" type="number" min="0" max="100" placeholder="0">
                 </label>
-                <label>Sender daily cap <span class="optional">(0 = unlimited)</span>
+                <label>Sender daily cap <span class="optional">(0 = unlimited after warm-up)</span>
                   <input id="sender-daily" type="number" min="0" max="1000" placeholder="0">
                 </label>
               </div>
+              <label class="check"><input id="sender-warmup-disabled" type="checkbox"> Skip warm-up (use the full daily cap immediately)</label>
+              <p class="muted small">
+                New senders ramp from 5/day to 300/day over 12 days. Leave this
+                unchecked to protect a fresh sending domain.
+              </p>
             </div>
           </div>
 

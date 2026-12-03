@@ -874,8 +874,16 @@ function renderSenders() {
   list.innerHTML = state.senders
     .map((sender) => {
       const caps = [];
+      const warmupActive = Boolean(sender.warmup_active);
+      const effectiveDaily = Number(
+        sender.effective_daily_cap ?? sender.daily_limit ?? 0
+      );
       if (Number(sender.hourly_limit || 0) > 0) caps.push(`${sender.hourly_limit}/hr`);
-      if (Number(sender.daily_limit || 0) > 0) caps.push(`${sender.daily_limit}/day`);
+      if (warmupActive) {
+        caps.push(`${effectiveDaily}/day warm-up`);
+      } else if (effectiveDaily > 0) {
+        caps.push(`${effectiveDaily}/day`);
+      }
       return `
         <article class="entity-card">
           <div class="entity-head">
@@ -903,6 +911,11 @@ function renderSenders() {
             }
             <span>Timezone <b>${esc(sender.timezone || "UTC")}</b></span>
             <span>Caps <b>${esc(caps.join(" · ") || "unlimited")}</b></span>
+            ${
+              warmupActive
+                ? `<span>Warm-up <b>${Number(sender.warmup_days_remaining || 0)} day(s) left</b></span>`
+                : ""
+            }
             ${sender.brand ? `<span>Brand <b>${esc(sender.brand)}</b></span>` : ""}
           </div>
         </article>`;
@@ -948,6 +961,7 @@ function openSenderModal(sender = null) {
   $("sender-timezone").value = sender?.timezone || "UTC";
   $("sender-hourly").value = sender?.hourly_limit || 0;
   $("sender-daily").value = sender?.daily_limit || 0;
+  $("sender-warmup-disabled").checked = Boolean(sender?.warmup_disabled);
   setFormError("sender-form-error", "");
   openModal("sender-modal");
 }
@@ -1031,6 +1045,7 @@ $("sender-form").addEventListener("submit", async (event) => {
     timezone: $("sender-timezone").value.trim() || "UTC",
     hourly_limit: Number($("sender-hourly").value) || 0,
     daily_limit: Number($("sender-daily").value) || 0,
+    warmup_disabled: $("sender-warmup-disabled").checked,
   };
   if (password) payload.password = password;
   if (!sender && !password) {
