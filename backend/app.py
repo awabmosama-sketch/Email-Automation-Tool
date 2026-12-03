@@ -844,15 +844,33 @@ async def preflight(
             "dkim_selector": config.DKIM_SELECTOR,
         }
 
+    campaign_missing = False
     if campaign_id is not None:
         try:
+            # campaign_report caps recipients at 500; sufficient for readiness gating
+            # but not for exact reporting. Switch to a dedicated count helper if
+            # precise counts are ever required.
             recipients = outreach.campaign_report(campaign_id, limit=500)["recipients"]
         except outreach.OutreachError:
             recipients = []
+            campaign_missing = True
     else:
         recipients = load_contacts()
 
     checks = build_preflight(config, sender, recipients, campaign_id=campaign_id)
+    if campaign_missing:
+        checks = [
+            Check(
+                id="recipients",
+                severity="block",
+                title="Campaign recipients",
+                detail=f"Campaign {campaign_id} not found.",
+                fix_hint="Refresh the campaign list and try again.",
+            )
+            if check.id == "recipients"
+            else check
+            for check in checks
+        ]
     if sender_missing:
         checks.append(
             Check(

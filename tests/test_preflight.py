@@ -235,3 +235,54 @@ def test_preflight_never_decrypts(monkeypatch, dns_pass):
     assert response.status_code == 200
     assert called == []
     assert "get_sender_account" not in inspect.getsource(preflight)
+
+
+def test_preflight_distinguishes_global_and_campaign_recipients(
+    monkeypatch, tmp_path, dns_pass
+):
+    monkeypatch.setattr(app_module.config, "auth_enabled", lambda: False)
+    monkeypatch.setattr(app_module.database, "is_configured", lambda: False)
+    monkeypatch.setattr(app_module, "CONTACTS_FILE", tmp_path / "contacts.csv")
+    monkeypatch.setattr(app_module.config, "OUTREACH_FILE", tmp_path / "outreach.json")
+    monkeypatch.setattr(app_module.config, "APP_BASE_URL", "https://app.example.com")
+    monkeypatch.setattr(app_module.config, "SENDER_CREDENTIAL_KEY", "dedicated-key")
+    monkeypatch.setattr(app_module.config, "SMTP_USER", "sender@example.com")
+    monkeypatch.setattr(app_module.config, "SMTP_PROVIDER", "zoho")
+    monkeypatch.setattr(app_module.config, "DKIM_SELECTOR", "zoho")
+
+    client = TestClient(app_module.app)
+    for number in range(1, 4):
+        response = client.post(
+            "/api/contacts",
+            json={"name": f"Contact {number}", "email": f"contact{number}@example.com"},
+        )
+        response.raise_for_status()
+
+    response = client.post("/api/campaigns", json={"name": "Recipient scope"})
+    response.raise_for_status()
+    campaign_id = response.json()["id"]
+
+    global_summary = client.get("/api/preflight").json()
+    assert check_by_id(global_summary, "recipients")["severity"] == "ok"
+
+    empty_campaign = client.get(
+        "/api/preflight", params={"campaign_id": campaign_id}
+    ).json()
+    assert check_by_id(empty_campaign, "recipients")["severity"] == "block"
+
+    app_module.outreach.add_leads(
+        campaign_id,
+        [{"email": "recipient1@example.com"}, {"email": "recipient2@example.com"}],
+    )
+    filled_campaign = client.get(
+        "/api/preflight", params={"campaign_id": campaign_id}
+    ).json()
+    filled = check_by_id(filled_campaign, "recipients")
+    assert filled["severity"] == "ok" and "2" in filled["detail"]
+
+    client.delete(f"/api/campaigns/{campaign_id}").raise_for_status()
+    deleted_campaign = client.get(
+        "/api/preflight", params={"campaign_id": campaign_id}
+    ).json()
+    deleted = check_by_id(deleted_campaign, "recipients")
+    assert deleted["severity"] == "block" and "not found" in deleted["detail"]
