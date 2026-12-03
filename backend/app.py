@@ -10,7 +10,7 @@ import secrets
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -27,6 +27,7 @@ from . import outreach
 from . import sheets
 from . import suppressions
 from .deliverability import check_domain, recommended_records
+from .preflight import build_preflight, preflight_summary
 from .unsubscribe import build_unsubscribe_url, verify_token
 from .companies import (
     add_or_update_company_profile,
@@ -452,6 +453,20 @@ class LoginRequest(BaseModel):
     password: str = Field(default="", max_length=200)
 
 
+class PreflightCheckResponse(BaseModel):
+    id: str
+    severity: Literal["block", "warn", "ok"]
+    title: str
+    detail: str
+    fix_hint: str | None = None
+
+
+class PreflightSummaryResponse(BaseModel):
+    blocked: bool
+    warned: bool
+    checks: list[PreflightCheckResponse]
+
+
 def load_contacts() -> list[dict[str, str]]:
     if database.is_configured():
         return database.load_contacts()
@@ -801,6 +816,22 @@ def health() -> dict[str, Any]:
         "queue_worker_enabled": config.QUEUE_WORKER_ENABLED,
         "cron_secret_configured": bool(config.QUEUE_TICK_SECRET),
     }
+
+
+@app.get("/api/preflight", response_model=PreflightSummaryResponse)
+async def preflight(sender_id: str | None = None):
+    """Returns ordered launch-readiness checks for the selected sender."""
+    try:
+        sender = outreach.get_sender(sender_id) if sender_id else None
+    except outreach.OutreachError:
+        sender = None
+    sender = sender or {
+        "email": config.SMTP_USER
+        or (config.GMAIL_USER if config.SMTP_PROVIDER == "gmail" else ""),
+        "provider": config.SMTP_PROVIDER,
+        "dkim_selector": config.DKIM_SELECTOR,
+    }
+    return preflight_summary(build_preflight(config, sender, load_contacts()))
 
 
 @app.get("/api/deliverability")

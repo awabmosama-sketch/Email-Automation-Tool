@@ -1,0 +1,247 @@
+"""Ordered readiness checks shown before a campaign starts.
+
+Checks are deliberately cheap and explanatory: blocking problems prevent
+sending, while warnings tell the operator which deliverability signals are
+still weak. DNS results are reused from :mod:`backend.deliverability` so the
+preflight view agrees with the campaign console's DNS panel.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import asdict, dataclass
+from typing import Any, Literal
+
+from . import deliverability
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class Check:
+    """One preflight result with an optional remediation hint."""
+
+    id: str
+    severity: Literal["block", "warn", "ok"]
+    title: str
+    detail: str
+    fix_hint: str | None = None
+
+
+def _text(value: Any) -> str:
+    return str(value or "").strip()
+
+
+def _warmup_days(sender: dict[str, Any]) -> int:
+    """T2 adds warmup_days_remaining; older senders are treated as warmed."""
+    try:
+        return max(0, int(sender.get("warmup_days_remaining") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _domain(cfg: Any, sender: dict[str, Any]) -> str:
+    email = _text(sender.get("email")) or _text(getattr(cfg, "SMTP_USER", ""))
+    if "@" not in email:
+        return ""
+    return email.rsplit("@", 1)[-1].strip().lower()
+
+
+def _dns_checks(cfg: Any, sender: dict[str, Any]) -> dict[str, Any]:
+    domain = _domain(cfg, sender)
+    if not domain:
+        return {}
+    provider = (
+        _text(sender.get("provider"))
+        or _text(getattr(cfg, "SMTP_PROVIDER", ""))
+        or None
+    )
+    try:
+        return deliverability.check_domain(
+            domain,
+            provider,
+            dkim_selector=_text(sender.get("dkim_selector")),
+        )
+    except Exception as error:  # noqa: BLE001 - readiness must never 500 on DNS
+        logger.warning("Preflight DNS check failed for %s: %s", domain, error)
+        return {}
+
+
+def build_preflight(
+    cfg: Any, sender: dict[str, Any], contacts: list[Any]
+) -> list[Check]:
+    """Builds ordered launch-readiness checks for one sender and lead list."""
+    sender = sender or {}
+    checks: list[Check] = []
+
+    base_url = _text(getattr(cfg, "APP_BASE_URL", ""))
+    checks.append(
+        Check(
+            id="unsubscribe",
+            severity="ok" if base_url else "block",
+            title="One-click unsubscribe URL",
+            detail=(
+                f"Using {base_url} for List-Unsubscribe links."
+                if base_url
+                else (
+                    "APP_BASE_URL is unset, so one-click List-Unsubscribe URLs "
+                    "are omitted; Gmail penalises senders without them."
+                )
+            ),
+            fix_hint=(
+                None
+                if base_url
+                else "Set APP_BASE_URL to the public app origin, e.g. https://example.vercel.app."
+            ),
+        )
+    )
+
+    dkim_selector = _text(sender.get("dkim_selector"))
+    checks.append(
+        Check(
+            id="dkim",
+            severity="ok" if dkim_selector else "block",
+            title="DKIM selector",
+            detail=(
+                f"Sender uses DKIM selector '{dkim_selector}'."
+                if dkim_selector
+                else "The sender has no DKIM selector, so outgoing mail cannot be signed reliably."
+            ),
+            fix_hint=(
+                None
+                if dkim_selector
+                else "Add the selector shown by your mail provider in the sender settings."
+            ),
+        )
+    )
+
+    checks.append(
+        Check(
+            id="recipients",
+            severity="ok" if contacts else "block",
+            title="Campaign recipients",
+            detail=(
+                f"{len(contacts)} recipient(s) are ready."
+                if contacts
+                else "There are no recipients to send to."
+            ),
+            fix_hint=(
+                None
+                if contacts
+                else "Sync the campaign sheet or add contacts before starting a campaign."
+            ),
+        )
+    )
+
+    dns = _dns_checks(cfg, sender)
+    dmarc = dns.get("dmarc") or {}
+    dmarc_status = _text(dmarc.get("status"))
+    dmarc_policy = _text(dmarc.get("policy")).lower()
+    dmarc_ok = dmarc_status == "pass" and dmarc_policy not in {"", "none"}
+    if dmarc_status == "pass" and dmarc_policy == "none":
+        dmarc_detail = (
+            "DMARC is published with p=none, which only monitors and does not "
+            "protect the domain."
+        )
+    elif not dmarc_ok:
+        dmarc_detail = (
+            "The DMARC lookup failed; check DNS connectivity before launching."
+            if dmarc_status == "error"
+            else "No DMARC record was found for the sending domain."
+        )
+    else:
+        dmarc_detail = f"DMARC is published with p={dmarc_policy}."
+    checks.append(
+        Check(
+            id="dmarc",
+            severity="ok" if dmarc_ok else "warn",
+            title="DMARC policy",
+            detail=dmarc_detail,
+            fix_hint=(
+                None
+                if dmarc_ok
+                else "Publish a DMARC record and move from p=none to p=quarantine or p=reject."
+            ),
+        )
+    )
+
+    warmup = _warmup_days(sender)
+    checks.append(
+        Check(
+            id="warmup",
+            severity="warn" if warmup > 0 else "ok",
+            title="Domain warm-up",
+            detail=(
+                f"{warmup} warm-up day(s) remain for this sender."
+                if warmup > 0
+                else "No warm-up period is pending."
+            ),
+            fix_hint=(
+                "Keep daily volume low until the warm-up period finishes."
+                if warmup > 0
+                else None
+            ),
+        )
+    )
+
+    credential_key = _text(getattr(cfg, "SENDER_CREDENTIAL_KEY", ""))
+    checks.append(
+        Check(
+            id="credential_key",
+            severity="ok" if credential_key else "warn",
+            title="Dedicated credential key",
+            detail=(
+                "SENDER_CREDENTIAL_KEY is set."
+                if credential_key
+                else (
+                    "SENDER_CREDENTIAL_KEY is unset, so stored sender credentials "
+                    "fall back to SESSION_SECRET."
+                )
+            ),
+            fix_hint=(
+                None
+                if credential_key
+                else (
+                    "Set a dedicated SENDER_CREDENTIAL_KEY; keep "
+                    "SENDER_CREDENTIAL_KEY_LEGACY only while rotating old values."
+                )
+            ),
+        )
+    )
+
+    spf = dns.get("spf") or {}
+    spf_status = _text(spf.get("status"))
+    spf_ok = spf_status == "pass"
+    spf_detail = (
+        "An SPF record is published for the sending domain."
+        if spf_ok
+        else (
+            "The SPF lookup failed; check DNS connectivity before launching."
+            if spf_status == "error"
+            else "No SPF record was found for the sending domain."
+        )
+    )
+    checks.append(
+        Check(
+            id="spf",
+            severity="ok" if spf_ok else "warn",
+            title="SPF record",
+            detail=spf_detail,
+            fix_hint=(
+                None
+                if spf_ok
+                else "Publish one SPF TXT record that includes your mail provider."
+            ),
+        )
+    )
+
+    return checks
+
+
+def preflight_summary(checks: list[Check]) -> dict[str, Any]:
+    """Serialises checks with aggregate block/warn flags for the API."""
+    return {
+        "blocked": any(check.severity == "block" for check in checks),
+        "warned": any(check.severity == "warn" for check in checks),
+        "checks": [asdict(check) for check in checks],
+    }
