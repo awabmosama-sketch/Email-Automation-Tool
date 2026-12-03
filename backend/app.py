@@ -837,6 +837,14 @@ async def preflight(
     sender_missing = True
     credential_error = False
     sender = None
+    if sender_id is None and campaign_id is not None:
+        # A campaign's readiness must be judged against the sender that will
+        # actually run it, not the .env fallback. An explicit sender_id still
+        # wins so callers can inspect an alternate account.
+        try:
+            sender_id = outreach.get_campaign(campaign_id).get("sender_id") or None
+        except outreach.OutreachError:
+            sender_id = None
     if sender_id:
         try:
             sender = outreach.get_sender(sender_id)

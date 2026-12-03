@@ -2,6 +2,7 @@
 
 import asyncio
 import inspect
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -193,6 +194,47 @@ def test_preflight_recipients_blocks_only_with_campaign_id(monkeypatch, dns_pass
     assert check_by_id(filled_campaign, "recipients")["detail"] == (
         "2 recipients available in campaign cmp_full."
     )
+
+
+def test_preflight_campaign_uses_campaign_sender(monkeypatch, dns_pass):
+    monkeypatch.setattr(app_module.config, "APP_BASE_URL", "https://app.example.com")
+    monkeypatch.setattr(app_module.config, "SENDER_CREDENTIAL_KEY", "dedicated-key")
+    monkeypatch.setattr(app_module.config, "SMTP_USER", "env@example.com")
+    monkeypatch.setattr(app_module.config, "SMTP_PROVIDER", "zoho")
+    monkeypatch.setattr(app_module.config, "DKIM_SELECTOR", "zoho")
+
+    requested = []
+
+    def fake_get_sender(sender_id):
+        requested.append(sender_id)
+        return sender(
+            daily_limit=0,
+            warmup_started_at=datetime.now(timezone.utc).isoformat(),
+        )
+
+    monkeypatch.setattr(app_module.outreach, "get_sender", fake_get_sender)
+    monkeypatch.setattr(
+        app_module.outreach,
+        "get_campaign",
+        lambda campaign_id: {"id": campaign_id, "sender_id": "snd_campaign"},
+    )
+    monkeypatch.setattr(
+        app_module.outreach,
+        "campaign_report",
+        lambda campaign_id, limit=100: {
+            "campaign": {"id": campaign_id, "sender_id": "snd_campaign"},
+            "recipients": contacts(),
+        },
+    )
+
+    summary = asyncio.run(app_module.preflight(campaign_id="cmp_1"))
+    warmup_check = check_by_id(summary, "warmup")
+
+    assert requested == ["snd_campaign"]
+    assert warmup_check["severity"] == "warn"
+    assert "cap set to 5/day by the warm-up curve" in warmup_check["detail"]
+    assert "no explicit daily_limit" in warmup_check["detail"]
+    assert all(check["id"] != "sender_configured" for check in summary["checks"])
 
 
 def test_preflight_falls_back_to_env_when_sender_missing(monkeypatch):
