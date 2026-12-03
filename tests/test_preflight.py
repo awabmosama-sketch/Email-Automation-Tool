@@ -1,9 +1,11 @@
 """Readiness checks for the /api/preflight endpoint."""
 
 import asyncio
+import inspect
 from types import SimpleNamespace
 
 import pytest
+from fastapi.testclient import TestClient
 
 from backend import app as app_module
 from backend import preflight
@@ -147,3 +149,89 @@ def test_preflight_all_ok_when_configured(monkeypatch, dns_pass):
     assert "/api/preflight" in schema["paths"]
     response = schema["paths"]["/api/preflight"]["get"]["responses"]["200"]
     assert "#/components/schemas/PreflightSummaryResponse" in str(response)
+
+
+def test_preflight_recipients_blocks_only_with_campaign_id(monkeypatch, dns_pass):
+    monkeypatch.setattr(app_module.config, "APP_BASE_URL", "https://app.example.com")
+    monkeypatch.setattr(app_module.config, "SENDER_CREDENTIAL_KEY", "dedicated-key")
+    monkeypatch.setattr(app_module.config, "SMTP_USER", "sender@example.com")
+    monkeypatch.setattr(app_module.config, "SMTP_PROVIDER", "zoho")
+    monkeypatch.setattr(app_module.config, "DKIM_SELECTOR", "zoho")
+    monkeypatch.setattr(app_module.outreach, "get_sender", lambda sender_id: sender())
+    monkeypatch.setattr(app_module, "load_contacts", lambda: [])
+
+    no_campaign = asyncio.run(app_module.preflight(sender_id="snd_1"))
+    recipients = check_by_id(no_campaign, "recipients")
+    assert recipients["severity"] == "ok"
+    assert (
+        recipients["detail"]
+        == "No contacts imported yet — required before a campaign can send."
+    )
+
+    monkeypatch.setattr(
+        app_module.outreach,
+        "campaign_report",
+        lambda campaign_id, limit=100: {"recipients": []},
+    )
+    empty_campaign = asyncio.run(
+        app_module.preflight(sender_id="snd_1", campaign_id="cmp_empty")
+    )
+    assert check_by_id(empty_campaign, "recipients")["severity"] == "block"
+    assert empty_campaign["blocked"] is True
+
+    monkeypatch.setattr(
+        app_module.outreach,
+        "campaign_report",
+        lambda campaign_id, limit=100: {
+            "recipients": contacts() + [{"email": "second@example.com"}]
+        },
+    )
+    filled_campaign = asyncio.run(
+        app_module.preflight(sender_id="snd_1", campaign_id="cmp_full")
+    )
+    assert check_by_id(filled_campaign, "recipients")["severity"] == "ok"
+    assert check_by_id(filled_campaign, "recipients")["detail"] == (
+        "2 recipients available in campaign cmp_full."
+    )
+
+
+def test_preflight_falls_back_to_env_when_sender_missing(monkeypatch):
+    monkeypatch.setattr(app_module.config, "auth_enabled", lambda: False)
+    monkeypatch.setattr(app_module.config, "APP_BASE_URL", "")
+    monkeypatch.setattr(app_module.config, "DKIM_SELECTOR", "")
+    monkeypatch.setattr(app_module.config, "SMTP_USER", "")
+    monkeypatch.setattr(app_module.config, "GMAIL_USER", "")
+    monkeypatch.setattr(app_module, "load_contacts", lambda: [])
+    monkeypatch.setattr(app_module.outreach, "load_state", lambda: {"senders": []})
+
+    response = TestClient(app_module.app).get(
+        "/api/preflight", params={"sender_id": "missing"}
+    )
+
+    assert response.status_code == 200
+    summary = response.json()
+    assert check_by_id(summary, "sender_configured")["severity"] == "warn"
+    assert check_by_id(summary, "dkim")["severity"] == "block"
+    assert check_by_id(summary, "unsubscribe")["severity"] == "block"
+    assert summary["blocked"] is True
+
+
+def test_preflight_never_decrypts(monkeypatch, dns_pass):
+    called = []
+    monkeypatch.setattr(app_module.config, "auth_enabled", lambda: False)
+
+    def guard(*args, **kwargs):
+        called.append((args, kwargs))
+        raise AssertionError("preflight must not decrypt sender credentials")
+
+    monkeypatch.setattr(app_module.outreach, "get_sender_account", guard)
+    monkeypatch.setattr(app_module.outreach, "get_sender", lambda sender_id: sender())
+    monkeypatch.setattr(app_module, "load_contacts", contacts)
+
+    response = TestClient(app_module.app).get(
+        "/api/preflight", params={"sender_id": "snd_1"}
+    )
+
+    assert response.status_code == 200
+    assert called == []
+    assert "get_sender_account" not in inspect.getsource(preflight)

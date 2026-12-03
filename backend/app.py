@@ -24,10 +24,11 @@ from . import config
 from . import database
 from . import documents as document_store
 from . import outreach
+from .credential_crypto import CredentialDecryptError
 from . import sheets
 from . import suppressions
 from .deliverability import check_domain, recommended_records
-from .preflight import build_preflight, preflight_summary
+from .preflight import Check, build_preflight, preflight_summary
 from .unsubscribe import build_unsubscribe_url, verify_token
 from .companies import (
     add_or_update_company_profile,
@@ -819,19 +820,60 @@ def health() -> dict[str, Any]:
 
 
 @app.get("/api/preflight", response_model=PreflightSummaryResponse)
-async def preflight(sender_id: str | None = None):
-    """Returns ordered launch-readiness checks for the selected sender."""
-    try:
-        sender = outreach.get_sender(sender_id) if sender_id else None
-    except outreach.OutreachError:
-        sender = None
-    sender = sender or {
-        "email": config.SMTP_USER
-        or (config.GMAIL_USER if config.SMTP_PROVIDER == "gmail" else ""),
-        "provider": config.SMTP_PROVIDER,
-        "dkim_selector": config.DKIM_SELECTOR,
-    }
-    return preflight_summary(build_preflight(config, sender, load_contacts()))
+async def preflight(
+    sender_id: str | None = None, campaign_id: str | None = None
+):
+    """Returns ordered launch-readiness checks for one sender and recipient set."""
+    sender_missing = True
+    credential_error = False
+    sender = None
+    if sender_id:
+        try:
+            sender = outreach.get_sender(sender_id)
+            sender_missing = sender is None
+        except CredentialDecryptError:
+            credential_error = True
+            sender_missing = False
+        except outreach.OutreachError:
+            pass
+    if sender is None:
+        sender = {
+            "email": config.SMTP_USER
+            or (config.GMAIL_USER if config.SMTP_PROVIDER == "gmail" else ""),
+            "provider": config.SMTP_PROVIDER,
+            "dkim_selector": config.DKIM_SELECTOR,
+        }
+
+    if campaign_id is not None:
+        try:
+            recipients = outreach.campaign_report(campaign_id, limit=500)["recipients"]
+        except outreach.OutreachError:
+            recipients = []
+    else:
+        recipients = load_contacts()
+
+    checks = build_preflight(config, sender, recipients, campaign_id=campaign_id)
+    if sender_missing:
+        checks.append(
+            Check(
+                id="sender_configured",
+                severity="warn",
+                title="No sender saved for this id",
+                detail="Falling back to the .env SMTP defaults.",
+                fix_hint="Create one under Senders, or omit sender_id to use the .env default.",
+            )
+        )
+    if credential_error:
+        checks.append(
+            Check(
+                id="sender_credentials",
+                severity="block",
+                title="Sender credentials cannot be decrypted",
+                detail="The stored secret was encrypted under a different key.",
+                fix_hint="Re-save this sender's password in the console.",
+            )
+        )
+    return preflight_summary(checks)
 
 
 @app.get("/api/deliverability")

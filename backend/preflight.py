@@ -68,9 +68,17 @@ def _dns_checks(cfg: Any, sender: dict[str, Any]) -> dict[str, Any]:
 
 
 def build_preflight(
-    cfg: Any, sender: dict[str, Any], contacts: list[Any]
+    cfg: Any,
+    sender: dict[str, Any],
+    contacts: list[Any],
+    campaign_id: str | None = None,
 ) -> list[Check]:
-    """Builds ordered launch-readiness checks for one sender and lead list."""
+    """Builds ordered launch-readiness checks for one sender and recipient list.
+
+    With ``campaign_id`` the recipients are campaign-scoped, so an empty list
+    blocks that campaign. Without it, zero contacts are only an informational
+    note: the global list may be empty while a campaign is still importable.
+    """
     sender = sender or {}
     checks: list[Check] = []
 
@@ -115,21 +123,31 @@ def build_preflight(
         )
     )
 
+    if campaign_id is not None:
+        recipients_severity = "ok" if contacts else "block"
+        recipients_detail = (
+            f"{len(contacts)} recipients available in campaign {campaign_id}."
+            if contacts
+            else "This campaign has no recipients yet — required before it can send."
+        )
+        recipients_hint = (
+            None if contacts else "Sync the campaign sheet before starting this campaign."
+        )
+    else:
+        recipients_severity = "ok"
+        recipients_detail = (
+            f"{len(contacts)} contacts available."
+            if contacts
+            else "No contacts imported yet — required before a campaign can send."
+        )
+        recipients_hint = None
     checks.append(
         Check(
             id="recipients",
-            severity="ok" if contacts else "block",
+            severity=recipients_severity,
             title="Campaign recipients",
-            detail=(
-                f"{len(contacts)} recipient(s) are ready."
-                if contacts
-                else "There are no recipients to send to."
-            ),
-            fix_hint=(
-                None
-                if contacts
-                else "Sync the campaign sheet or add contacts before starting a campaign."
-            ),
+            detail=recipients_detail,
+            fix_hint=recipients_hint,
         )
     )
 
