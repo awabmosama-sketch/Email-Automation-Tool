@@ -1350,6 +1350,18 @@ def send_pitch(request: PitchSendRequest, http_request: Request) -> dict[str, An
         )
     reject_suppressed(recipient_email)
 
+    # The global pitch path has no stored sender: compare the effective From
+    # (the per-request SMTP user override, else SMTP_USER) with the configured
+    # SMTP account. The synthetic dict matches by construction when no
+    # override is supplied.
+    effective_from = (request.smtp_user or config.SMTP_USER or "").strip()
+    try:
+        config.validate_sender(
+            {"email": effective_from, "username": config.SMTP_USER}
+        )
+    except config.ConfigError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
     enforce_daily_limit()
     spam = score_spam(body, subject)
     server_score = int(spam.get("score", 0) or 0)
@@ -1707,6 +1719,20 @@ def _start_outreach_worker() -> None:
     # disabled" instead of failing every route; cron ticks are guarded in
     # outreach.process_queue().
     outreach.seed_default_templates()
+    try:
+        senders = outreach.load_state()["senders"]
+    except Exception:
+        logger.exception("Could not load senders for From-domain validation.")
+        senders = []
+    for sender in senders:
+        try:
+            config.validate_sender(sender)
+        except config.ConfigError as error:
+            logger.error(
+                "Sender %s failed From-domain validation: %s",
+                sender.get("id"),
+                error,
+            )
     outreach.start_worker()
 
 

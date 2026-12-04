@@ -133,6 +133,7 @@ def test_preflight_all_ok_when_configured(monkeypatch, dns_pass):
     assert [check["id"] for check in summary["checks"]] == [
         "unsubscribe",
         "dkim",
+        "from_alignment",
         "recipients",
         "dmarc",
         "warmup",

@@ -1155,6 +1155,12 @@ def add_leads(campaign_id: str, leads: list[dict[str, Any]]) -> dict[str, Any]:
 
     def mutator(state: dict[str, Any]) -> dict[str, Any]:
         campaign = _require(state["campaigns"], campaign_id, "Campaign")
+        sender = _find(state["senders"], campaign.get("sender_id", ""))
+        if sender:
+            try:
+                config.validate_sender(sender)
+            except config.ConfigError as error:
+                raise OutreachError(str(error), 400) from error
         existing = {
             (recipient.get("email") or "").lower()
             for recipient in state["recipients"]

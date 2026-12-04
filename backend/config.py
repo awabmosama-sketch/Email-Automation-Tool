@@ -208,6 +208,35 @@ def smtp_configured() -> bool:
     """True when the active provider has enough settings to attempt a send."""
     return bool(SMTP_HOST and SMTP_USER and SMTP_PASSWORD)
 
+
+class ConfigError(Exception):
+    """Raised when a sender's From identity cannot authenticate correctly."""
+
+
+def _address_domain(value: str) -> str:
+    email = str(value or "").strip()
+    if "@" not in email:
+        return ""
+    return email.rsplit("@", 1)[-1].strip().lower()
+
+
+def validate_sender(sender: dict) -> None:
+    """Raises ConfigError if the From domain is not aligned with the SMTP account.
+
+    Misaligned senders are treated as spoofing by receivers: SPF and DKIM are
+    evaluated against the envelope/SMTP domain, not the visible From address.
+    """
+    from_domain = _address_domain(sender.get("email"))
+    smtp_domain = _address_domain(sender.get("username") or sender.get("email") or "")
+    if from_domain == smtp_domain:
+        return
+    raise ConfigError(
+        f"Sender '{sender.get('id')}' has From domain '{from_domain}' but "
+        f"SMTP account domain '{smtp_domain}'. SPF and DKIM will fail "
+        f"alignment; receivers will treat the message as spoofing."
+    )
+
+
 # Vercel's project directory is read-only. /tmp is writable but ephemeral;
 # use DATA_DIR for the optional local file fallback or external storage adapter.
 DEFAULT_DATA_DIR = Path("/tmp/email-automation-data") if os.getenv("VERCEL") else BASE_DIR / ".local-data"

@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
 from . import deliverability, warmup
+from .config import ConfigError, validate_sender
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +38,18 @@ def _domain(cfg: Any, sender: dict[str, Any]) -> str:
     if "@" not in email:
         return ""
     return email.rsplit("@", 1)[-1].strip().lower()
+
+
+def _sender_domains(sender: dict[str, Any]) -> tuple[str, str]:
+    def address_domain(value: Any) -> str:
+        email = _text(value)
+        if "@" not in email:
+            return ""
+        return email.rsplit("@", 1)[-1].strip().lower()
+
+    from_domain = address_domain(sender.get("email"))
+    smtp_domain = address_domain(sender.get("username") or sender.get("email"))
+    return from_domain, smtp_domain
 
 
 def _dns_checks(cfg: Any, sender: dict[str, Any]) -> dict[str, Any]:
@@ -111,6 +124,37 @@ def build_preflight(
                 None
                 if dkim_selector
                 else "Add the selector shown by your mail provider in the sender settings."
+            ),
+        )
+    )
+
+    from_domain, smtp_domain = _sender_domains(sender)
+    try:
+        validate_sender(sender)
+        aligned = True
+    except ConfigError:
+        aligned = False
+    checks.append(
+        Check(
+            id="from_alignment",
+            severity="ok" if aligned else "block",
+            title="From domain is not aligned with SMTP account",
+            detail=(
+                f"From domain '{from_domain}' matches SMTP account domain "
+                f"'{smtp_domain}'."
+                if aligned
+                else (
+                    f"{from_domain} does not match {smtp_domain}. "
+                    "SPF/DKIM will fail; receivers will treat this as spoofing."
+                )
+            ),
+            fix_hint=(
+                None
+                if aligned
+                else (
+                    f"Change the From address to @{smtp_domain}, or change the "
+                    f"sender's SMTP username to the @{from_domain} account."
+                )
             ),
         )
     )
