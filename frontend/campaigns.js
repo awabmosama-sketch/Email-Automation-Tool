@@ -891,31 +891,29 @@ function renderSheetPreview(result) {
     .map((warning) => `<li>${esc(warning)}</li>`)
     .join("");
 
-  // Show the first three raw data rows (not the lead sample), so the operator
-  // can see the actual columns the sheet returned. Phone-like columns are greyed
-  // out and marked excluded.
-  const firstRows = result.sample.length
-    ? sample.slice(0, 3)
-    : [];
-  const phoneCols = headers
-    .map((h, i) => ({ header: h, index: i }))
-    .filter(({ header }) => /phone|mobile|tel|telephone|whatsapp|cell/i.test(header))
-    .map(({ index }) => index);
+  const previewFields = [
+    ["first_name", "First Name"],
+    ["position", "Position / Job Title"],
+    ["company_name", "Company Name"],
+    ["personal_email", "Personal Email"],
+    ["business_email", "Business Email"],
+  ];
+  const firstRows = sample.slice(0, 8);
 
   const dataRowHtml = firstRows.length
     ? firstRows
         .map(
           (row) =>
-            `<tr>${headers
+            `<tr>${previewFields
               .map(
-                (header, index) =>
-                  `<td class="${phoneCols.includes(index) ? "phone" : ""}">${esc(row[index] ?? "")}</td>`
+                ([field]) =>
+                  `<td>${esc(row[field] ?? "")}</td>`
               )
               .join("")}
             </tr>`
         )
         .join("")
-    : `<tr><td colspan="${Math.max(headers.length, 1)}" class="muted">No data rows found.</td></tr>`;
+    : `<tr><td colspan="${previewFields.length}" class="muted">No valid contacts found in the preview.</td></tr>`;
 
   // Per-field mapping indicator: green dot = column found, grey dot = missing.
   const indicatorHtml = MAPPING_FIELDS.map(([field, label]) => {
@@ -974,14 +972,14 @@ function renderSheetPreview(result) {
     ${warnings ? `<ul class="preview-missing-fields">${warnings}</ul>` : ""}
     <div class="preview-scroll">
       <table>
-        <thead><tr>${headers
-          .map((header) => `<th>${esc(header)}</th>`)
+        <thead><tr>${previewFields
+          .map(([, label]) => `<th>${esc(label)}</th>`)
           .join("")}
         </tr></thead>
         <tbody>${dataRowHtml}</tbody>
       </table>
     </div>
-    <p class="muted small">Showing the first ${Math.min(firstRows.length, 3)} data rows. Phone columns are greyed out and excluded from the campaign.</p>`;
+    <p class="muted small">Showing up to ${firstRows.length} mapped contacts. Rows without a valid email are excluded; phone fields are not imported.</p>`;
   $("sheet-preview").classList.remove("hidden");
 }
 
