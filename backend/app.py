@@ -1253,7 +1253,7 @@ def preview(contact: ContactRequest, request: Request) -> dict[str, Any]:
 def generate_pitch(request: PitchGenerateRequest, http_request: Request) -> dict[str, Any]:
     enforce_rate_limit(http_request, "llm:pitch", limit=20)
     try:
-        from .llm import generate_pitch_email
+        from .llm import content_risk, generate_pitch_email
     except ValueError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
 
@@ -1316,6 +1316,7 @@ def generate_pitch(request: PitchGenerateRequest, http_request: Request) -> dict
         "subject": pitch["subject"],
         "body": pitch["body"],
         "spam_score": pitch["spam_score"],
+        "content_risk": content_risk(pitch["subject"], pitch["body"]),
     }
 
 
