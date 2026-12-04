@@ -120,10 +120,13 @@ async function api(path, options = {}) {
   }
   if (!response.ok) {
     const label = `${(config.method || "GET").toUpperCase()} ${path.split("?")[0]}`;
-    const message =
-      data.detail || data.message || `Request failed (${response.status}) for ${label}.`;
+    const friendly = data.error && data.reference && !data.detail;
+    const message = friendly
+      ? `${data.error} (Reference: ${data.reference})`
+      : data.detail || data.message || `Request failed (${response.status}) for ${label}.`;
     const requestError = new Error(message);
     requestError.status = response.status;
+    requestError.data = data;
     throw requestError;
   }
   return data;

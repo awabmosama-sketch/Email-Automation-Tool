@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote
+from uuid import uuid4
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
@@ -93,16 +94,13 @@ app.mount("/frontend", StaticFiles(directory=FRONTEND_DIR), name="frontend")
 
 @app.exception_handler(Exception)
 async def unhandled_error(request: Request, exc: Exception) -> JSONResponse:
-    error_id = secrets.token_hex(4)
-    logger.exception(
-        "Unhandled error %s on %s %s", error_id, request.method, request.url.path
-    )
+    ref = uuid4().hex[:8]
+    logger.exception("unhandled_error ref=%s path=%s", ref, request.url.path, exc_info=exc)
     response = JSONResponse(
         {
-            "detail": (
-                f"Internal server error ({type(exc).__name__}) on "
-                f"{request.method} {request.url.path}. Reference: {error_id}."
-            )
+            "error": "Something went wrong. No email was delivered.",
+            "reference": ref,
+            "next_step": "Check the readiness panel, then retry.",
         },
         status_code=500,
     )
@@ -348,6 +346,19 @@ class ContactDetail(BaseModel):
     target_role: str = ""
     target_industry: str = ""
     details: str = ""
+
+
+class FriendlyErrorResponse(BaseModel):
+    """Documentation-only shape for unhandled 500 responses.
+
+    FastAPI does not validate exception-handler responses, so this model is
+    not wired into the catch-all handler. It exists so the friendly error
+    contract is visible in /docs for humans reading the schema.
+    """
+
+    error: str
+    reference: str
+    next_step: str
 
 
 class ImportResult(BaseModel):
