@@ -133,6 +133,24 @@ def test_import_dedupes(client):
     assert second["reasons"] == {"duplicate": 2}
 
 
+def test_import_dedupes_valid_csv_all_duplicate(client):
+    rows = [
+        [f"User {number}", f"user{number}@example.com", "CTO", "Example", ""]
+        for number in range(1, 6)
+    ]
+    data = _csv_bytes(rows)
+
+    first = _import_file(client, data).json()
+    assert first["imported"] == 5
+    assert first["skipped"] == 0
+    assert first["reasons"] == {}
+
+    second = _import_file(client, data).json()
+    assert second["imported"] == 0
+    assert second["skipped"] == 5
+    assert second["reasons"] == {"duplicate": 5}
+
+
 def test_import_requires_one_source(client):
     empty = client.post("/api/contacts/import")
     assert empty.status_code == 400

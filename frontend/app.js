@@ -295,7 +295,7 @@ function renderContacts() {
   const query = state.search.trim().toLowerCase();
   const filtered = query
     ? state.contacts.filter((contact) =>
-        [contact.name, contact.email, contact.company_name, contact.target_role, contact.target_industry]
+        [contact.first_name, contact.email, contact.company, contact.position]
           .filter(Boolean)
           .join(" ")
           .toLowerCase()
@@ -319,12 +319,12 @@ function renderContacts() {
   list.innerHTML = filtered
     .map((contact) => {
       const selected = contact.email === state.selectedEmail ? " selected" : "";
-      const meta = [contact.email, contact.target_role].filter(Boolean).join(" · ");
+      const meta = [contact.email, contact.position].filter(Boolean).join(" · ");
       const position = String(state.contacts.indexOf(contact) + 1).padStart(2, "0");
       return `
         <button type="button" class="contact${selected}" data-email="${escapeHtml(contact.email)}">
           <span class="contact-body">
-            <span class="contact-name">${escapeHtml(contact.name || "Unnamed")}</span>
+            <span class="contact-name">${escapeHtml(contact.first_name || "Unnamed")}</span>
             <span class="contact-meta">${escapeHtml(meta)}</span>
           </span>
           <span class="contact-index">${position}</span>
@@ -344,19 +344,22 @@ function selectContact(contact) {
   state.selectedEmail = contact.email;
   state.editingEmail = contact.email;
 
-  $("pitch-name").value = contact.name || "";
+  // GET /api/contacts returns ContactSummary records. Fields that no longer
+  // exist on that shape (phone, details, industry) are cleared rather than
+  // read from the response.
+  $("pitch-name").value = contact.first_name || "";
   $("pitch-email").value = contact.email || "";
-  $("pitch-phone").value = contact.phone || "";
-  $("pitch-role").value = contact.target_role || "";
-  $("pitch-industry").value = contact.target_industry || "";
-  $("pitch-details").value = contact.details || contact.context || "";
-  setCompanySelection(contact.company_name || "");
+  $("pitch-phone").value = "";
+  $("pitch-role").value = contact.position || "";
+  $("pitch-industry").value = "";
+  $("pitch-details").value = "";
+  setCompanySelection(contact.company || "");
   loadContactDocs();
   loadCompanyDocs();
 
-  $("name").value = contact.name || "";
+  $("name").value = contact.first_name || "";
   $("email").value = contact.email || "";
-  $("context").value = contact.context || contact.details || "";
+  $("context").value = "";
 
   $("pitch-save-button").textContent = "Save changes";
   $("remove-contact-button").disabled = false;
@@ -406,13 +409,13 @@ function startNewContact() {
 }
 
 async function loadContacts() {
-  const data = await api("/api/contacts");
-  state.contacts = data.contacts || [];
+  const data = await api("/api/contacts?limit=500");
+  state.contacts = Array.isArray(data) ? data : [];
   if (state.selectedEmail && !state.contacts.some((c) => c.email === state.selectedEmail)) {
     state.selectedEmail = null;
   }
   renderContacts();
-  return data;
+  return state.contacts;
 }
 
 async function savePitchContact() {
@@ -474,8 +477,15 @@ async function addQuickContact() {
 async function removeSelectedContact() {
   if (!state.editingEmail) return;
   const contact = state.contacts.find((item) => item.email === state.editingEmail);
-  const label = contact?.name || state.editingEmail;
-  if (!window.confirm(`Delete ${label} from your contacts? This cannot be undone.`)) return;
+  const label = contact?.first_name || state.editingEmail;
+  const confirmed = await askConfirm({
+    title: "Delete contact?",
+    message: `${label} will be removed from your contacts. This cannot be undone.`,
+    icon: "🗑",
+    acceptLabel: "Delete contact",
+    warn: true,
+  });
+  if (!confirmed) return;
 
   try {
     const data = await api(`/api/contacts/${encodeURIComponent(state.editingEmail)}`, { method: "DELETE" });
