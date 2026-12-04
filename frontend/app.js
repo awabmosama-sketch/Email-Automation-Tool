@@ -29,9 +29,25 @@ const escapeHtml = (value) =>
     (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch])
   );
 
+function formatApiError(data, fallback) {
+  const payload = data && typeof data === "object" ? data : {};
+  if (payload.error && payload.reference && !payload.detail) {
+    return `${payload.error} (Reference: ${payload.reference})`;
+  }
+  return payload.detail || payload.message || fallback;
+}
+
+function resolveErrorText(messageOrError, fallback = "Something went wrong.") {
+  if (typeof messageOrError === "string") return messageOrError;
+  if (messageOrError && typeof messageOrError === "object") {
+    return formatApiError(messageOrError.data, messageOrError.message || fallback);
+  }
+  return String(messageOrError ?? fallback);
+}
+
 function notify(message, type = "success") {
   const toast = $("toast");
-  toast.textContent = message;
+  toast.textContent = resolveErrorText(message);
   toast.className = `toast${type === "error" ? " error" : ""}`;
   window.clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => toast.classList.add("hidden"), 4500);
@@ -39,7 +55,7 @@ function notify(message, type = "success") {
 
 function showNotice(id, message, type = "info") {
   const notice = $(id);
-  notice.textContent = message;
+  notice.textContent = resolveErrorText(message);
   notice.className = "notice";
   if (type === "error") notice.classList.add("error");
   if (type === "success") notice.classList.add("info");
@@ -74,11 +90,14 @@ async function api(path, options = {}) {
 
   if (!response.ok) {
     const requestLabel = `${(config.method || "GET").toUpperCase()} ${path.split("?")[0]}`;
-    const message =
-      data.detail || data.message || `Request failed (${response.status}) for ${requestLabel}.`;
+    const payload = data && typeof data === "object" ? data : {};
+    const message = formatApiError(
+      payload,
+      `Request failed (${response.status}) for ${requestLabel}.`
+    );
     const requestError = new Error(message);
     requestError.status = response.status;
-    requestError.data = data;
+    requestError.data = payload;
     throw requestError;
   }
 
@@ -92,7 +111,7 @@ async function withBusy(button, label, task) {
   try {
     return await task();
   } catch (error) {
-    notify(error.message || "Something went wrong.", "error");
+    notify(error, "error");
     return null;
   } finally {
     button.innerHTML = original;
@@ -295,7 +314,7 @@ function renderContacts() {
   const query = state.search.trim().toLowerCase();
   const filtered = query
     ? state.contacts.filter((contact) =>
-        [contact.name, contact.email, contact.company_name, contact.target_role, contact.target_industry]
+        [contact.first_name, contact.email, contact.company, contact.position]
           .filter(Boolean)
           .join(" ")
           .toLowerCase()
@@ -319,12 +338,12 @@ function renderContacts() {
   list.innerHTML = filtered
     .map((contact) => {
       const selected = contact.email === state.selectedEmail ? " selected" : "";
-      const meta = [contact.email, contact.target_role].filter(Boolean).join(" · ");
+      const meta = [contact.email, contact.position].filter(Boolean).join(" · ");
       const position = String(state.contacts.indexOf(contact) + 1).padStart(2, "0");
       return `
         <button type="button" class="contact${selected}" data-email="${escapeHtml(contact.email)}">
           <span class="contact-body">
-            <span class="contact-name">${escapeHtml(contact.name || "Unnamed")}</span>
+            <span class="contact-name">${escapeHtml(contact.first_name || "Unnamed")}</span>
             <span class="contact-meta">${escapeHtml(meta)}</span>
           </span>
           <span class="contact-index">${position}</span>
@@ -340,26 +359,58 @@ function renderContacts() {
   });
 }
 
-function selectContact(contact) {
-  state.selectedEmail = contact.email;
-  state.editingEmail = contact.email;
+let contactRequestId = 0;
 
-  $("pitch-name").value = contact.name || "";
-  $("pitch-email").value = contact.email || "";
-  $("pitch-phone").value = contact.phone || "";
-  $("pitch-role").value = contact.target_role || "";
-  $("pitch-industry").value = contact.target_industry || "";
-  $("pitch-details").value = contact.details || contact.context || "";
-  setCompanySelection(contact.company_name || "");
+async function selectContact(contact, { detail = null } = {}) {
+  const email = contact.email || contact.id || "";
+  const lookup = contact.id || contact.email || "";
+  const requestId = ++contactRequestId;
+  state.selectedEmail = email;
+  state.editingEmail = email;
+
+  const saveButton = $("pitch-save-button");
+  const removeButton = $("remove-contact-button");
+  hideNotice("contact-detail-notice");
+
+  let record = detail;
+  if (!record) {
+    saveButton.disabled = true;
+    saveButton.textContent = "Loading…";
+    removeButton.disabled = true;
+    try {
+      record = await api(`/api/contacts/${encodeURIComponent(lookup)}`);
+    } catch (error) {
+      if (requestId !== contactRequestId) return;
+      startNewContact();
+      showNotice(
+        "contact-detail-notice",
+        error.status === 404
+          ? "This contact no longer exists."
+          : error.message || "Could not load the contact. Try again.",
+        "error"
+      );
+      return;
+    }
+    if (requestId !== contactRequestId) return;
+  }
+
+  $("pitch-name").value = record.name || contact.first_name || "";
+  $("pitch-email").value = record.email || email;
+  $("pitch-phone").value = record.phone || "";
+  $("pitch-role").value = record.target_role || contact.position || "";
+  $("pitch-industry").value = record.target_industry || "";
+  $("pitch-details").value = record.details || "";
+  setCompanySelection(record.company_name || contact.company || "");
   loadContactDocs();
   loadCompanyDocs();
 
-  $("name").value = contact.name || "";
-  $("email").value = contact.email || "";
-  $("context").value = contact.context || contact.details || "";
+  $("name").value = record.name || contact.first_name || "";
+  $("email").value = record.email || email;
+  $("context").value = record.details || "";
 
-  $("pitch-save-button").textContent = "Save changes";
-  $("remove-contact-button").disabled = false;
+  saveButton.disabled = false;
+  saveButton.textContent = "Save changes";
+  removeButton.disabled = false;
 
   invalidatePitchPreview();
   invalidateStandardPreview();
@@ -373,8 +424,10 @@ function selectContact(contact) {
 }
 
 function startNewContact() {
+  contactRequestId += 1;
   state.selectedEmail = null;
   state.editingEmail = null;
+  hideNotice("contact-detail-notice");
 
   [
     "pitch-name",
@@ -406,13 +459,13 @@ function startNewContact() {
 }
 
 async function loadContacts() {
-  const data = await api("/api/contacts");
-  state.contacts = data.contacts || [];
+  const data = await api("/api/contacts?limit=500");
+  state.contacts = Array.isArray(data) ? data : [];
   if (state.selectedEmail && !state.contacts.some((c) => c.email === state.selectedEmail)) {
     state.selectedEmail = null;
   }
   renderContacts();
-  return data;
+  return state.contacts;
 }
 
 async function savePitchContact() {
@@ -424,6 +477,7 @@ async function savePitchContact() {
     target_role: $("pitch-role").value.trim(),
     target_industry: $("pitch-industry").value.trim(),
     details: $("pitch-details").value.trim(),
+    context: $("pitch-details").value.trim(),
   };
 
   if (!payload.name || !payload.email) {
@@ -440,7 +494,9 @@ async function savePitchContact() {
     });
     await loadContacts();
     const saved = state.contacts.find((c) => c.email === data.contact.email);
-    if (saved) selectContact(saved);
+    if (saved) {
+      await selectContact(saved, { detail: editing ? null : data.contact });
+    }
     notify(data.message || "Contact saved.");
     return data;
   });
@@ -466,7 +522,9 @@ async function addQuickContact() {
     const data = await api("/api/contacts", { method: "POST", body: JSON.stringify(payload) });
     await loadContacts();
     const saved = state.contacts.find((c) => c.email === data.contact.email);
-    if (saved) selectContact(saved);
+    if (saved) {
+      await selectContact(saved, { detail: data.contact });
+    }
     notify(data.message || "Contact saved.");
   });
 }
@@ -474,8 +532,15 @@ async function addQuickContact() {
 async function removeSelectedContact() {
   if (!state.editingEmail) return;
   const contact = state.contacts.find((item) => item.email === state.editingEmail);
-  const label = contact?.name || state.editingEmail;
-  if (!window.confirm(`Delete ${label} from your contacts? This cannot be undone.`)) return;
+  const label = contact?.first_name || state.editingEmail;
+  const confirmed = await askConfirm({
+    title: "Delete contact?",
+    message: `${label} will be removed from your contacts. This cannot be undone.`,
+    icon: "🗑",
+    acceptLabel: "Delete contact",
+    warn: true,
+  });
+  if (!confirmed) return;
 
   try {
     const data = await api(`/api/contacts/${encodeURIComponent(state.editingEmail)}`, { method: "DELETE" });

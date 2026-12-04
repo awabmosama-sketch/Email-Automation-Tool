@@ -9,7 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="icon" type="image/svg+xml" href="/frontend/favicon.svg">
   <link rel="stylesheet" href="/frontend/styles.css?v=20261120-logo-static">
-  <link rel="stylesheet" href="/frontend/campaigns.css?v=20261121-settings-align">
+  <link rel="stylesheet" href="/frontend/campaigns.css?v=20261204-t7-contacts">
 </head>
 <body>
   <div class="page console-page">
@@ -28,6 +28,7 @@
       </a>
       <div class="topbar-actions">
         <a class="btn btn-ghost btn-sm" href="/">Composer</a>
+        <button type="button" id="readiness-badge" class="readiness-badge" title="Launch readiness" aria-label="Launch readiness">Checking readiness…</button>
         <span class="status" title="Queue worker status">
           <span id="worker-dot" class="status-dot"></span>
           <span id="worker-text">Worker idle</span>
@@ -52,10 +53,11 @@
       </div>
     </section>
 
-    <!-- TOP-LEVEL NAV (5 pages) -->
+    <!-- TOP-LEVEL NAV (6 pages) -->
     <nav class="console-tabs" role="tablist" aria-label="Console pages">
       <button type="button" class="tab active" data-page="dashboard" role="tab" aria-selected="true">Dashboard</button>
       <button type="button" class="tab" data-page="campaigns" role="tab" aria-selected="false">Campaigns</button>
+      <button type="button" class="tab" data-page="contacts" role="tab" aria-selected="false">Contacts</button>
       <button type="button" class="tab" data-page="senders" role="tab" aria-selected="false">Senders</button>
       <button type="button" class="tab" data-page="templates" role="tab" aria-selected="false">Templates</button>
       <button type="button" class="tab" data-page="settings" role="tab" aria-selected="false">Settings</button>
@@ -131,6 +133,58 @@
           <button type="button" id="new-brand-button" class="btn btn-primary btn-sm">+ New brand</button>
         </div>
         <div id="brand-list" class="card-list"></div>
+      </section>
+
+      <!-- CONTACTS -->
+      <section id="page-contacts" class="tab-panel hidden" role="tabpanel">
+        <div id="contacts-import-summary" class="notice info contacts-import-summary hidden" role="status" aria-live="polite">
+          <span id="contacts-import-summary-text"></span>
+          <button type="button" id="contacts-import-summary-close" class="close-btn" aria-label="Dismiss import summary">&times;</button>
+        </div>
+
+        <div id="contacts-empty" class="contacts-empty-card hidden">
+          <h2>No contacts yet</h2>
+          <p>Expected columns: First Name, Position, Company Name, Personal Email, Business Email. Phone columns are detected and ignored.</p>
+          <div class="toolbar-actions">
+            <button type="button" id="contacts-empty-csv" class="btn btn-primary btn-sm">Upload CSV</button>
+            <button type="button" id="contacts-empty-sheet" class="btn btn-ghost btn-sm">Import from Google Sheets</button>
+          </div>
+        </div>
+
+        <div id="contacts-toolbar" class="console-toolbar hidden">
+          <div>
+            <h2>Contacts</h2>
+            <p class="muted small">Global contacts used by the composer. Imports never send email.</p>
+          </div>
+          <div class="toolbar-actions">
+            <button type="button" id="contacts-import-button" class="btn btn-primary btn-sm">Import contacts</button>
+          </div>
+        </div>
+
+        <div id="contacts-table-wrap" class="hidden">
+          <div class="table-scroll">
+            <table class="contacts-table">
+              <thead>
+                <tr>
+                  <th>First Name</th>
+                  <th>Position</th>
+                  <th>Company</th>
+                  <th>Email</th>
+                  <th>Campaign</th>
+                  <th><span class="sr-only">Actions</span></th>
+                </tr>
+              </thead>
+              <tbody id="contacts-table-body"></tbody>
+            </table>
+          </div>
+          <div id="contacts-pagination" class="contacts-pagination">
+            <span id="contacts-range" class="muted small">0–0 of 0</span>
+            <div class="toolbar-actions">
+              <button type="button" id="contacts-prev" class="btn btn-ghost btn-sm">Previous</button>
+              <button type="button" id="contacts-next" class="btn btn-ghost btn-sm">Next</button>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- SENDERS -->
@@ -465,10 +519,15 @@
                 <label>Sender hourly cap <span class="optional">(0 = unlimited)</span>
                   <input id="sender-hourly" type="number" min="0" max="100" placeholder="0">
                 </label>
-                <label>Sender daily cap <span class="optional">(0 = unlimited)</span>
+                <label>Sender daily cap <span class="optional">(0 = unlimited after warm-up)</span>
                   <input id="sender-daily" type="number" min="0" max="1000" placeholder="0">
                 </label>
               </div>
+              <label class="check"><input id="sender-warmup-disabled" type="checkbox"> Skip warm-up (use the full daily cap immediately)</label>
+              <p class="muted small">
+                New senders ramp from 5/day to 300/day over 12 days. Leave this
+                unchecked to protect a fresh sending domain.
+              </p>
             </div>
           </div>
 
@@ -591,6 +650,75 @@
     </div>
   </div>
 
+  <!-- CONTACT IMPORT CHOOSER -->
+  <div id="contacts-import-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="contacts-import-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h3 id="contacts-import-title">Import contacts</h3>
+          <p class="muted small">Choose a CSV file or a Google Sheet URL. Phone columns are ignored.</p>
+        </div>
+        <button type="button" class="close-btn" data-close="contacts-import-modal" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body import-choice-grid">
+        <button type="button" id="contacts-choose-csv" class="import-choice">
+          <strong>Upload CSV</strong>
+          <span>Select a .csv file from your computer.</span>
+        </button>
+        <button type="button" id="contacts-choose-sheet" class="import-choice">
+          <strong>Import from Google Sheets</strong>
+          <span>Paste a shareable Google Sheet URL.</span>
+        </button>
+      </div>
+      <input id="contacts-file-input" type="file" accept=".csv,text/csv" class="hidden">
+    </div>
+  </div>
+
+  <!-- CONTACT SHEET URL -->
+  <div id="contacts-sheet-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="contacts-sheet-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h3 id="contacts-sheet-title">Import from Google Sheets</h3>
+          <p class="muted small">The first row must contain headers.</p>
+        </div>
+        <button type="button" class="close-btn" data-close="contacts-sheet-modal" aria-label="Close">&times;</button>
+      </div>
+      <form id="contacts-sheet-form">
+        <div class="modal-body">
+          <label>Google Sheet URL <span class="req">*</span>
+            <input id="contacts-sheet-url" type="url" placeholder="https://docs.google.com/spreadsheets/d/..." required>
+          </label>
+          <p class="muted small">Expected columns: First Name, Position, Company Name, Personal Email, Business Email.</p>
+          <div id="contacts-sheet-error" class="notice error hidden" role="status" aria-live="polite"></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close="contacts-sheet-modal">Cancel</button>
+          <button type="submit" id="contacts-sheet-submit" class="btn btn-primary">Import</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- READINESS PANEL -->
+  <div id="readiness-modal" class="modal-backdrop drawer-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="readiness-title">
+    <div class="modal-card readiness-drawer">
+      <div class="modal-header">
+        <div>
+          <h3 id="readiness-title">Launch readiness</h3>
+          <p class="muted small" id="readiness-subtitle">Global readiness for the current workspace.</p>
+        </div>
+        <button type="button" class="close-btn" data-close="readiness-modal" aria-label="Close">&times;</button>
+      </div>
+      <div id="readiness-checks" class="modal-body readiness-checks">
+        <p class="muted small">Checking…</p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-primary" data-close="readiness-modal">Done</button>
+      </div>
+    </div>
+  </div>
+
   <!-- CONFIRM -->
   <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
     <div class="modal-card confirm-card">
@@ -623,6 +751,6 @@
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   <!-- Bump ?v= when campaigns.js changes; a build-time hash would remove this manual step. -->
-  <script src="/frontend/campaigns.js?v=20261121-settings-align"></script>
+  <script src="/frontend/campaigns.js?v=20261204-t8-friendly-errors"></script>
 </body>
 </html>

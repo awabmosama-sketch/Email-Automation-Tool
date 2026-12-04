@@ -177,6 +177,54 @@ Score 0 = totally clean, 10 = very spammy.
     return {"score": score, "issues": issues}
 
 
+SPAM_TRIGGERS: set[str] = {
+    "free",
+    "guarantee",
+    "risk-free",
+    "limited time",
+    "act now",
+    "100%",
+    "urgent",
+    "winner",
+    "click here",
+    "buy now",
+    "cash",
+}
+
+MAX_LINKS_PER_EMAIL = 2
+MAX_WORDS_FIRST_TOUCH = 180
+
+_GREETING_PATTERN = re.compile(r"\bHi\s+\w+")
+
+
+def content_risk(subject: str, body: str) -> dict:
+    """Returns {"phrases": [...], "links": int, "words": int, "issues": [str, ...]}"""
+    subject = subject or ""
+    body = body or ""
+    text = f"{subject} {body}".lower()
+
+    phrases = [trigger for trigger in SPAM_TRIGGERS if trigger in text]
+    phrases.sort(key=text.index)
+
+    lowered_body = body.lower()
+    links = lowered_body.count("http://") + lowered_body.count("https://")
+    words = len(body.split())
+
+    issues: list[str] = []
+    if phrases:
+        issues.append(f"Spam-like phrases: {', '.join(phrases)}.")
+    if links > MAX_LINKS_PER_EMAIL:
+        issues.append(f"{links} links — keep first emails to ≤2.")
+    if words > MAX_WORDS_FIRST_TOUCH:
+        issues.append(
+            f"{words} words — first-touch emails under 120 words convert best."
+        )
+    if not _GREETING_PATTERN.search(body):
+        issues.append("Missing personalised greeting (e.g. 'Hi Anas,').")
+
+    return {"phrases": phrases, "links": links, "words": words, "issues": issues}
+
+
 def _enforce_company_name_spelling(text: str, company_name: str) -> str:
     """Ensures company name is spelled with 100% letter-for-letter precision and fixes LLM typos."""
     if not text or not company_name or len(company_name.strip()) < 3:

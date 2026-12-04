@@ -25,7 +25,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
-from . import config, credential_crypto, database, suppressions
+from . import config, credential_crypto, database, suppressions, warmup
 from .sender import send_account_email, wrap_in_html
 from .sheets import TARGET_FIELDS
 from .unsubscribe import build_unsubscribe_url
@@ -57,6 +57,20 @@ DEFAULT_MAPPING = {
     "personal_email": "Personal Email",
     "business_email": "Business Email",
 }
+
+FIRST_TOUCH_TEMPLATE_NAME = "first_touch"
+FIRST_TOUCH_SUBJECT = "{{First Name}} — quick question about {{Company Name}}"
+FIRST_TOUCH_BODY = (
+    "Hi {{First Name}},\n"
+    "\n"
+    "I saw you're {{Position}} at {{Company Name}} — {{one specific observation}}.\n"
+    "\n"
+    "{{one sentence about the single service most relevant to your role}}.\n"
+    "\n"
+    "Worth a 10-minute chat this week?\n"
+    "\n"
+    "{{signature}}"
+)
 
 _EMPTY_STATE = {
     "senders": [],
@@ -200,6 +214,53 @@ def _require(items: list[dict], item_id: str, label: str) -> dict:
     return item
 
 
+def _default_template_id(templates: list[dict]) -> str:
+    """Prefers first_touch, then the first existing template as a fallback."""
+    first_touch = next(
+        (item for item in templates if item.get("name") == FIRST_TOUCH_TEMPLATE_NAME),
+        None,
+    )
+    if first_touch:
+        return str(first_touch.get("id") or "")
+    return str(templates[0].get("id") or "") if templates else ""
+
+
+def seed_default_templates() -> dict[str, Any]:
+    """Ensures first_touch exists; never overwrites an existing template.
+
+    The check and insert run inside one storage mutation, so concurrent
+    startups cannot create a duplicate and a user-edited first_touch is
+    returned untouched.
+    """
+
+    def mutator(state: dict[str, Any]) -> dict[str, Any]:
+        existing = next(
+            (
+                item
+                for item in state["templates"]
+                if item.get("name") == FIRST_TOUCH_TEMPLATE_NAME
+            ),
+            None,
+        )
+        if existing:
+            return existing
+        now = _iso()
+        template = {
+            "id": _new_id("tpl"),
+            "name": FIRST_TOUCH_TEMPLATE_NAME,
+            "brand_id": "",
+            "subject": FIRST_TOUCH_SUBJECT,
+            "body": FIRST_TOUCH_BODY,
+            "prompt": "",
+            "created_at": now,
+            "updated_at": now,
+        }
+        state["templates"].append(template)
+        return template
+
+    return _mutate(mutator)
+
+
 # ---------------------------------------------------------------------------
 # Campaign defaults
 # ---------------------------------------------------------------------------
@@ -218,6 +279,23 @@ def _float(value: Any, default: float, minimum: float, maximum: float) -> float:
     except (TypeError, ValueError):
         number = default
     return max(minimum, min(maximum, number))
+
+
+def _bool(value: Any, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _warmup_timestamp(value: Any) -> str | None:
+    if value is None or str(value).strip() == "":
+        return None
+    parsed = _parse_dt(value)
+    if parsed is None:
+        raise OutreachError("warmup_started_at must be a valid ISO timestamp.")
+    return _iso(parsed)
 
 
 def _sending_limits(state: dict[str, Any]) -> dict[str, int]:
@@ -459,6 +537,15 @@ def public_sender(sender: dict[str, Any]) -> dict[str, Any]:
     view = {key: value for key, value in sender.items() if key != "password"}
     view["has_password"] = bool(sender.get("password"))
     view["domain"] = (sender.get("email") or "").rsplit("@", 1)[-1].lower()
+    # Older JSON rows have no warm-up fields; expose the defaults without
+    # writing them back, so a pre-migration sender keeps full volume.
+    view.setdefault("warmup_started_at", None)
+    view.setdefault("warmup_disabled", False)
+    # Keep the curve in one place: clients render these values instead of
+    # re-deriving the cap, so the API and the queue can never disagree.
+    view["warmup_active"] = warmup.warmup_active(sender)
+    view["warmup_days_remaining"] = warmup.warmup_days_remaining(sender)
+    view["effective_daily_cap"] = warmup.effective_daily_cap(sender)
     return view
 
 
@@ -466,7 +553,7 @@ def _sender_caps_allow(
     state: dict[str, Any], sender: dict[str, Any], now: datetime
 ) -> bool:
     hourly_cap = int(sender.get("hourly_limit") or 0)
-    daily_cap = int(sender.get("daily_limit") or 0)
+    daily_cap = warmup.effective_daily_cap(sender)
     if not hourly_cap and not daily_cap:
         return True
     sender_id = sender.get("id")
@@ -1062,12 +1149,85 @@ def requeue(campaign_id: str, statuses: set[str] | None = None) -> dict[str, Any
     return _mutate(mutator)
 
 
+def list_campaign_recipients(campaign_id: str) -> list[dict[str, Any]]:
+    """Returns every recipient for a campaign in insertion order."""
+    state = load_state()
+    _require(state["campaigns"], campaign_id, "Campaign")
+    return [
+        recipient
+        for recipient in state["recipients"]
+        if recipient.get("campaign_id") == campaign_id
+    ]
+
+
+def import_recipients(
+    campaign_id: str, contacts: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Appends validated contacts to a campaign without scheduling sends.
+
+    Import never starts, pauses, or otherwise changes the campaign status and
+    never calls the scheduler; rows are stored as ``queued`` only.
+    """
+    now = _now()
+
+    def mutator(state: dict[str, Any]) -> list[dict[str, Any]]:
+        campaign = _require(state["campaigns"], campaign_id, "Campaign")
+        existing = {
+            (recipient.get("email") or "").lower()
+            for recipient in state["recipients"]
+            if recipient.get("campaign_id") == campaign_id
+        }
+        if len(state["recipients"]) + len(contacts) > MAX_RECIPIENTS:
+            raise OutreachError(
+                f"This workspace can hold at most {MAX_RECIPIENTS} leads. "
+                "Archive or delete an old campaign first.",
+                409,
+            )
+        added: list[dict[str, Any]] = []
+        for contact in contacts:
+            email = str(contact.get("email") or "").strip().lower()
+            if not email or email in existing:
+                continue
+            existing.add(email)
+            recipient = {
+                "id": _new_id("rcp"),
+                "campaign_id": campaign_id,
+                "sender_id": campaign.get("sender_id", ""),
+                "first_name": str(contact.get("first_name") or "")[:100],
+                "position": str(contact.get("position") or "")[:150],
+                "company_name": str(contact.get("company_name") or "")[:150],
+                "personal_email": str(contact.get("personal_email") or "")[:320],
+                "business_email": str(contact.get("business_email") or "")[:320],
+                "email": email,
+                "source_row": contact.get("source_row"),
+                "status": "queued",
+                "scheduled_at": "",
+                "sent_at": "",
+                "attempts": 0,
+                "error": "",
+                "subject": "",
+                "created_at": _iso(now),
+                "updated_at": _iso(now),
+            }
+            state["recipients"].append(recipient)
+            added.append(recipient)
+        return added
+
+    return _mutate(mutator)
+
+
 def add_leads(campaign_id: str, leads: list[dict[str, Any]]) -> dict[str, Any]:
     """Adds mapped sheet leads to a campaign, skipping duplicates and invalid rows."""
     now = _now()
 
     def mutator(state: dict[str, Any]) -> dict[str, Any]:
         campaign = _require(state["campaigns"], campaign_id, "Campaign")
+        sender = _find(state["senders"], campaign.get("sender_id", ""))
+        if sender:
+            try:
+                config.validate_sender(sender)
+            except config.ConfigError as error:
+                raise OutreachError(str(error), 400) from error
         existing = {
             (recipient.get("email") or "").lower()
             for recipient in state["recipients"]
@@ -1221,6 +1381,13 @@ def _clean_sender(payload: dict[str, Any], existing: dict[str, Any] | None = Non
     dmarc_policy = _sender_dns_value(payload, existing, "dmarc_policy", provider).strip().lower()
     if dmarc_policy and dmarc_policy not in DMARC_POLICIES:
         dmarc_policy = "none"
+    warmup_disabled = _bool(
+        payload.get("warmup_disabled", existing.get("warmup_disabled", False))
+    )
+    if "warmup_started_at" in payload:
+        warmup_started_at = _warmup_timestamp(payload.get("warmup_started_at"))
+    else:
+        warmup_started_at = existing.get("warmup_started_at")
     return {
         "email": email,
         "name": name,
@@ -1236,6 +1403,8 @@ def _clean_sender(payload: dict[str, Any], existing: dict[str, Any] | None = Non
         ).strip().lower()[:100],
         "spf_include": spf_include,
         "dmarc_policy": dmarc_policy,
+        "warmup_started_at": warmup_started_at,
+        "warmup_disabled": warmup_disabled,
         "timezone": str(payload.get("timezone", existing.get("timezone", "UTC")) or "UTC"),
         "hourly_limit": _int(payload.get("hourly_limit", existing.get("hourly_limit", 0)), 0, 0, 100),
         "daily_limit": _int(payload.get("daily_limit", existing.get("daily_limit", 0)), 0, 0, 1000),
@@ -1251,6 +1420,11 @@ def create_sender(payload: dict[str, Any]) -> dict[str, Any]:
     def mutator(state: dict[str, Any]) -> dict[str, Any]:
         if any(item.get("email") == sender["email"] for item in state["senders"]):
             raise OutreachError("A sender with this email already exists.", 409)
+        # New senders start the warm-up clock unless the caller explicitly
+        # disables warm-up. Existing rows are never backfilled: a missing
+        # warmup_started_at means "already warmed".
+        if not sender.get("warmup_started_at") and not sender.get("warmup_disabled"):
+            sender["warmup_started_at"] = now
         sender.update({"id": _new_id("snd"), "created_at": now, "updated_at": now})
         state["senders"].append(sender)
         return public_sender(sender)
@@ -1546,6 +1720,8 @@ def create_campaign(payload: dict[str, Any]) -> dict[str, Any]:
     _campaign_defaults(campaign)
 
     def mutator(state: dict[str, Any]) -> dict[str, Any]:
+        if not campaign["template_id"]:
+            campaign["template_id"] = _default_template_id(state["templates"])
         if campaign["sender_id"] and not _find(state["senders"], campaign["sender_id"]):
             raise OutreachError("Selected sender account does not exist.")
         if campaign["template_id"] and not _find(state["templates"], campaign["template_id"]):

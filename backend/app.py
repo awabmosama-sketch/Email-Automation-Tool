@@ -10,10 +10,11 @@ import secrets
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote
+from uuid import uuid4
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -24,9 +25,12 @@ from . import config
 from . import database
 from . import documents as document_store
 from . import outreach
+from . import warmup
+from .credential_crypto import CredentialDecryptError
 from . import sheets
 from . import suppressions
 from .deliverability import check_domain, recommended_records
+from .preflight import Check, build_preflight, preflight_summary
 from .unsubscribe import build_unsubscribe_url, verify_token
 from .companies import (
     add_or_update_company_profile,
@@ -41,7 +45,7 @@ from .sender import (
     test_account,
     wrap_in_html,
 )
-from .verifier import is_blocked_domain, is_valid_format, verify
+from .verifier import has_mx_record, is_blocked_domain, is_valid_format, verify
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -90,16 +94,13 @@ app.mount("/frontend", StaticFiles(directory=FRONTEND_DIR), name="frontend")
 
 @app.exception_handler(Exception)
 async def unhandled_error(request: Request, exc: Exception) -> JSONResponse:
-    error_id = secrets.token_hex(4)
-    logger.exception(
-        "Unhandled error %s on %s %s", error_id, request.method, request.url.path
-    )
+    ref = uuid4().hex[:8]
+    logger.exception("unhandled_error ref=%s path=%s", ref, request.url.path, exc_info=exc)
     response = JSONResponse(
         {
-            "detail": (
-                f"Internal server error ({type(exc).__name__}) on "
-                f"{request.method} {request.url.path}. Reference: {error_id}."
-            )
+            "error": "Something went wrong. No email was delivered.",
+            "reference": ref,
+            "next_step": "Check the readiness panel, then retry.",
         },
         status_code=500,
     )
@@ -324,6 +325,49 @@ class ContactRequest(BaseModel):
     context: str = Field(default="", max_length=1000)
 
 
+class ContactSummary(BaseModel):
+    """Contact shape shared by imports and the paginated listing."""
+
+    id: str
+    email: str
+    first_name: str
+    position: str
+    company: str
+    campaign_id: str
+
+
+class ContactDetail(BaseModel):
+    """Full stored contact used by the composer's edit flow."""
+
+    email: str
+    name: str
+    phone: str = ""
+    company_name: str = ""
+    target_role: str = ""
+    target_industry: str = ""
+    details: str = ""
+
+
+class FriendlyErrorResponse(BaseModel):
+    """Documentation-only shape for unhandled 500 responses.
+
+    FastAPI does not validate exception-handler responses, so this model is
+    not wired into the catch-all handler. It exists so the friendly error
+    contract is visible in /docs for humans reading the schema.
+    """
+
+    error: str
+    reference: str
+    next_step: str
+
+
+class ImportResult(BaseModel):
+    imported: int
+    skipped: int
+    reasons: dict[str, int]
+    contacts: list[ContactSummary]
+
+
 class SendRequest(BaseModel):
     name: str = Field(default="there", max_length=100)
     email: str = Field(..., max_length=320)
@@ -380,6 +424,8 @@ class SenderRequest(BaseModel):
     timezone: str = Field(default="UTC", max_length=80)
     hourly_limit: int | None = Field(default=None, ge=0, le=1000)
     daily_limit: int | None = Field(default=None, ge=0, le=10000)
+    warmup_started_at: str | None = Field(default=None, max_length=40)
+    warmup_disabled: bool = False
 
 
 class SenderTestRequest(BaseModel):
@@ -450,6 +496,20 @@ class OutreachWebhookRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: str = Field(default="", max_length=320)
     password: str = Field(default="", max_length=200)
+
+
+class PreflightCheckResponse(BaseModel):
+    id: str
+    severity: Literal["block", "warn", "ok"]
+    title: str
+    detail: str
+    fix_hint: str | None = None
+
+
+class PreflightSummaryResponse(BaseModel):
+    blocked: bool
+    warned: bool
+    checks: list[PreflightCheckResponse]
 
 
 def load_contacts() -> list[dict[str, str]]:
@@ -786,6 +846,11 @@ def auth_logout() -> JSONResponse:
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
+    try:
+        senders = outreach.load_state().get("senders") or []
+    except Exception:  # noqa: BLE001 - health must answer even with a bad store
+        senders = []
+    default_sender = senders[0] if senders else {"daily_limit": config.DAILY_LIMIT}
     return {
         "status": "ok",
         "service": "email-automation",
@@ -800,7 +865,92 @@ def health() -> dict[str, Any]:
         "google_sheets_configured": bool(config.GOOGLE_SHEETS_API_KEY),
         "queue_worker_enabled": config.QUEUE_WORKER_ENABLED,
         "cron_secret_configured": bool(config.QUEUE_TICK_SECRET),
+        "warmup_active": warmup.warmup_active(default_sender),
+        "effective_daily_cap": warmup.effective_daily_cap(default_sender),
     }
+
+
+@app.get("/api/preflight", response_model=PreflightSummaryResponse)
+async def preflight(
+    sender_id: str | None = None, campaign_id: str | None = None
+):
+    """Returns ordered launch-readiness checks for one sender and recipient set."""
+    sender_missing = True
+    credential_error = False
+    sender = None
+    if sender_id is None and campaign_id is not None:
+        # A campaign's readiness must be judged against the sender that will
+        # actually run it, not the .env fallback. An explicit sender_id still
+        # wins so callers can inspect an alternate account.
+        try:
+            sender_id = outreach.get_campaign(campaign_id).get("sender_id") or None
+        except outreach.OutreachError:
+            sender_id = None
+    if sender_id:
+        try:
+            sender = outreach.get_sender(sender_id)
+            sender_missing = sender is None
+        except CredentialDecryptError:
+            credential_error = True
+            sender_missing = False
+        except outreach.OutreachError:
+            pass
+    if sender is None:
+        sender = {
+            "email": config.SMTP_USER
+            or (config.GMAIL_USER if config.SMTP_PROVIDER == "gmail" else ""),
+            "provider": config.SMTP_PROVIDER,
+            "dkim_selector": config.DKIM_SELECTOR,
+        }
+
+    campaign_missing = False
+    if campaign_id is not None:
+        try:
+            # campaign_report caps recipients at 500; sufficient for readiness gating
+            # but not for exact reporting. Switch to a dedicated count helper if
+            # precise counts are ever required.
+            recipients = outreach.campaign_report(campaign_id, limit=500)["recipients"]
+        except outreach.OutreachError:
+            recipients = []
+            campaign_missing = True
+    else:
+        recipients = load_contacts()
+
+    checks = build_preflight(config, sender, recipients, campaign_id=campaign_id)
+    if campaign_missing:
+        checks = [
+            Check(
+                id="recipients",
+                severity="block",
+                title="Campaign recipients",
+                detail=f"Campaign {campaign_id} not found.",
+                fix_hint="Refresh the campaign list and try again.",
+            )
+            if check.id == "recipients"
+            else check
+            for check in checks
+        ]
+    if sender_missing:
+        checks.append(
+            Check(
+                id="sender_configured",
+                severity="warn",
+                title="No sender saved for this id",
+                detail="Falling back to the .env SMTP defaults.",
+                fix_hint="Create one under Senders, or omit sender_id to use the .env default.",
+            )
+        )
+    if credential_error:
+        checks.append(
+            Check(
+                id="sender_credentials",
+                severity="block",
+                title="Sender credentials cannot be decrypted",
+                detail="The stored secret was encrypted under a different key.",
+                fix_hint="Re-save this sender's password in the console.",
+            )
+        )
+    return preflight_summary(checks)
 
 
 @app.get("/api/deliverability")
@@ -975,10 +1125,188 @@ def ensure_owner_exists(owner_type: str, owner_key: str) -> tuple[str, str]:
     return owner_type, owner_key
 
 
-@app.get("/api/contacts")
-def contacts() -> dict[str, Any]:
-    rows = load_contacts()
-    return {"contacts": rows, "count": len(rows)}
+def _contact_summary(contact: dict[str, Any]) -> ContactSummary:
+    name = str(contact.get("name") or "").strip()
+    return ContactSummary(
+        id=str(contact.get("email") or ""),
+        email=str(contact.get("email") or ""),
+        first_name=name.split()[0] if name.split() else "",
+        position=str(contact.get("target_role") or ""),
+        company=str(contact.get("company_name") or ""),
+        campaign_id="",
+    )
+
+
+def _recipient_summary(recipient: dict[str, Any]) -> ContactSummary:
+    return ContactSummary(
+        id=str(recipient.get("id") or ""),
+        email=str(recipient.get("email") or ""),
+        first_name=str(recipient.get("first_name") or ""),
+        position=str(recipient.get("position") or ""),
+        company=str(recipient.get("company_name") or ""),
+        campaign_id=str(recipient.get("campaign_id") or ""),
+    )
+
+
+def _import_email(row: dict[str, Any]) -> tuple[str, str]:
+    """Returns ``(email, reason)`` for one mapped import row."""
+    business = str(row.get("business_email") or "").strip().lower()
+    personal = str(row.get("personal_email") or "").strip().lower()
+    if not business and not personal:
+        return "", "missing_email"
+    for candidate in (business, personal):
+        if not candidate:
+            continue
+        if is_valid_format(candidate) and not is_blocked_domain(candidate):
+            return candidate, ""
+    return "", "invalid_format"
+
+
+def _classify_import_rows(
+    rows: list[dict[str, Any]], existing_emails: set[str]
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    accepted: list[dict[str, Any]] = []
+    reasons: dict[str, int] = {}
+    seen: set[str] = set()
+
+    def skip(reason: str) -> None:
+        reasons[reason] = reasons.get(reason, 0) + 1
+
+    for row in rows:
+        email, reason = _import_email(row)
+        if reason:
+            skip(reason)
+            continue
+        if not has_mx_record(email):
+            skip("bad_mx")
+            continue
+        if suppressions.is_suppressed(email):
+            skip("suppressed")
+            continue
+        if email in seen or email in existing_emails:
+            skip("duplicate")
+            continue
+        seen.add(email)
+        accepted.append({**row, "email": email})
+    return accepted, reasons
+
+
+def _save_global_contacts(rows: list[dict[str, Any]]) -> list[dict[str, str]]:
+    contacts = [
+        {
+            "name": str(row.get("first_name") or "there"),
+            "email": str(row["email"]),
+            "phone": "",
+            "company_name": str(row.get("company_name") or ""),
+            "target_role": str(row.get("position") or ""),
+            "target_industry": "",
+            "details": "",
+        }
+        for row in rows
+    ]
+    if database.is_configured():
+        for contact in contacts:
+            database.insert_contact(contact)
+        return contacts
+
+    write_contacts(load_contacts() + contacts)
+    return contacts
+
+
+@app.get("/api/contacts", response_model=list[ContactSummary])
+def contacts(
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    campaign_id: str | None = Query(None),
+) -> list[ContactSummary]:
+    campaign_id = (campaign_id or "").strip()
+    if campaign_id:
+        summaries = [
+            _recipient_summary(recipient)
+            for recipient in outreach.list_campaign_recipients(campaign_id)
+        ]
+    else:
+        summaries = [_contact_summary(contact) for contact in load_contacts()]
+    return summaries[offset : offset + limit]
+
+
+@app.get("/api/contacts/{email}", response_model=ContactDetail)
+async def get_contact(email: str) -> ContactDetail:
+    target = (email or "").strip().lower()
+    for contact in load_contacts():
+        if str(contact.get("email") or "").strip().lower() != target:
+            continue
+        return ContactDetail(
+            email=str(contact.get("email") or ""),
+            name=str(contact.get("name") or ""),
+            phone=str(contact.get("phone") or ""),
+            company_name=str(contact.get("company_name") or ""),
+            target_role=str(contact.get("target_role") or ""),
+            target_industry=str(contact.get("target_industry") or ""),
+            details=str(contact.get("details") or ""),
+        )
+    raise HTTPException(status_code=404, detail="Contact not found.")
+
+
+@app.post("/api/contacts/import", response_model=ImportResult)
+async def import_contacts(
+    campaign_id: str | None = Form(None),
+    sheet_url: str | None = Form(None),
+    file: UploadFile | None = File(None),
+) -> ImportResult:
+    campaign_id = (campaign_id or "").strip()
+    sheet_url = (sheet_url or "").strip()
+    if bool(sheet_url) == (file is not None):
+        raise HTTPException(
+            status_code=400,
+            detail="Provide exactly one source: a Google Sheet URL or a CSV file.",
+        )
+    if campaign_id:
+        outreach.get_campaign(campaign_id)
+
+    if file is not None:
+        raw = await file.read()
+        try:
+            rows = sheets.parse_csv_bytes(raw)
+        except sheets.SheetsError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+    else:
+        try:
+            table = sheets.fetch_table(sheet_url)
+            rows, _warnings = sheets.map_table_rows(
+                table, sheets.auto_map_headers(table["headers"])
+            )
+        except sheets.SheetsError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
+    if campaign_id:
+        existing_emails = {
+            str(recipient.get("email") or "").lower()
+            for recipient in outreach.list_campaign_recipients(campaign_id)
+        }
+    else:
+        existing_emails = {
+            str(contact.get("email") or "").lower() for contact in load_contacts()
+        }
+
+    accepted, reasons = _classify_import_rows(rows, existing_emails)
+
+    if campaign_id:
+        summaries = [
+            _recipient_summary(recipient)
+            for recipient in outreach.import_recipients(campaign_id, accepted)
+        ]
+    else:
+        summaries = [
+            _contact_summary(contact) for contact in _save_global_contacts(accepted)
+        ]
+
+    return ImportResult(
+        imported=len(summaries),
+        skipped=sum(reasons.values()),
+        reasons=reasons,
+        contacts=summaries,
+    )
 
 
 @app.post("/api/contacts", status_code=201)
@@ -1144,7 +1472,7 @@ def preview(contact: ContactRequest, request: Request) -> dict[str, Any]:
 def generate_pitch(request: PitchGenerateRequest, http_request: Request) -> dict[str, Any]:
     enforce_rate_limit(http_request, "llm:pitch", limit=20)
     try:
-        from .llm import generate_pitch_email
+        from .llm import content_risk, generate_pitch_email
     except ValueError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
 
@@ -1207,6 +1535,7 @@ def generate_pitch(request: PitchGenerateRequest, http_request: Request) -> dict
         "subject": pitch["subject"],
         "body": pitch["body"],
         "spam_score": pitch["spam_score"],
+        "content_risk": content_risk(pitch["subject"], pitch["body"]),
     }
 
 
@@ -1239,6 +1568,18 @@ def send_pitch(request: PitchSendRequest, http_request: Request) -> dict[str, An
             detail="Invalid recipient email format or domain is blocked.",
         )
     reject_suppressed(recipient_email)
+
+    # The global pitch path has no stored sender: compare the effective From
+    # (the per-request SMTP user override, else SMTP_USER) with the configured
+    # SMTP account. The synthetic dict matches by construction when no
+    # override is supplied.
+    effective_from = (request.smtp_user or config.SMTP_USER or "").strip()
+    try:
+        config.validate_sender(
+            {"email": effective_from, "username": config.SMTP_USER}
+        )
+    except config.ConfigError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
 
     enforce_daily_limit()
     spam = score_spam(body, subject)
@@ -1596,6 +1937,21 @@ def _start_outreach_worker() -> None:
     # queue, so a Vercel deploy without DATABASE_URL degrades to "worker
     # disabled" instead of failing every route; cron ticks are guarded in
     # outreach.process_queue().
+    outreach.seed_default_templates()
+    try:
+        senders = outreach.load_state()["senders"]
+    except Exception:
+        logger.exception("Could not load senders for From-domain validation.")
+        senders = []
+    for sender in senders:
+        try:
+            config.validate_sender(sender)
+        except config.ConfigError as error:
+            logger.error(
+                "Sender %s failed From-domain validation: %s",
+                sender.get("id"),
+                error,
+            )
     outreach.start_worker()
 
 

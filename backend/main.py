@@ -41,14 +41,20 @@ def log_send(email: str, status: str, subject: str = "") -> None:
         writer.writerow([datetime.now().isoformat(), email, status, subject])
 
 
+def batch_daily_limit() -> int:
+    # batch sender has no sender record; DAILY_LIMIT and its min-15 floor are unchanged.
+    return int(config.DAILY_LIMIT)
+
+
 def main() -> None:
     config.validate_config()
     ensure_log_file()
 
     contacts = load_contacts()
+    daily_limit = batch_daily_limit()
     print("\nLoaded " + str(len(contacts)) + " contacts")
     print("Storage: " + ("Neon PostgreSQL" if database.is_configured() else str(config.CONTACTS_FILE)))
-    print("Daily limit: " + str(config.DAILY_LIMIT))
+    print("Daily limit: " + str(daily_limit))
     print("Delay: " + str(config.DELAY_BETWEEN_EMAILS) + "s")
     if not config.APP_BASE_URL:
         print("APP_BASE_URL is not set: emails will not include an unsubscribe link.")
@@ -59,7 +65,7 @@ def main() -> None:
     failed = 0
 
     for i, contact in enumerate(contacts, start=1):
-        if sent >= config.DAILY_LIMIT:
+        if sent >= daily_limit:
             print("\nDaily limit reached. Stopping.")
             break
 
@@ -110,7 +116,7 @@ def main() -> None:
             log_send(email, "failed", subject)
             failed += 1
 
-        if i < len(contacts) and sent < config.DAILY_LIMIT:
+        if i < len(contacts) and sent < daily_limit:
             time.sleep(config.DELAY_BETWEEN_EMAILS)
 
     print("\n" + "=" * 45)

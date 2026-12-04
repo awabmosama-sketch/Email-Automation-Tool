@@ -51,6 +51,11 @@ const state = {
   templates: [],
   senders: [],
   brands: [],
+  contacts: [],
+  contactsTotal: null,
+  contactsTotalCapped: false,
+  contactsOffset: 0,
+  preflight: null,
   totals: {},
   limits: {},
   tab: "campaigns",
@@ -78,9 +83,25 @@ const esc = (value) =>
     (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch])
   );
 
+function formatApiError(data, fallback) {
+  const payload = data && typeof data === "object" ? data : {};
+  if (payload.error && payload.reference && !payload.detail) {
+    return `${payload.error} (Reference: ${payload.reference})`;
+  }
+  return payload.detail || payload.message || fallback;
+}
+
+function resolveErrorText(messageOrError, fallback = "Something went wrong.") {
+  if (typeof messageOrError === "string") return messageOrError;
+  if (messageOrError && typeof messageOrError === "object") {
+    return formatApiError(messageOrError.data, messageOrError.message || fallback);
+  }
+  return String(messageOrError ?? fallback);
+}
+
 function notify(message, type = "success") {
   const toast = $("toast");
-  toast.textContent = message;
+  toast.textContent = resolveErrorText(message);
   toast.className = `toast${type === "error" ? " error" : ""}`;
   window.clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => toast.classList.add("hidden"), 4500);
@@ -88,7 +109,7 @@ function notify(message, type = "success") {
 
 function showNotice(message, type = "info") {
   const notice = $("console-notice");
-  notice.textContent = message;
+  notice.textContent = resolveErrorText(message);
   notice.className = `notice${type === "error" ? " error" : type === "success" ? " info" : ""}`;
   notice.classList.remove("hidden");
 }
@@ -115,10 +136,14 @@ async function api(path, options = {}) {
   }
   if (!response.ok) {
     const label = `${(config.method || "GET").toUpperCase()} ${path.split("?")[0]}`;
-    const message =
-      data.detail || data.message || `Request failed (${response.status}) for ${label}.`;
+    const payload = data && typeof data === "object" ? data : {};
+    const message = formatApiError(
+      payload,
+      `Request failed (${response.status}) for ${label}.`
+    );
     const requestError = new Error(message);
     requestError.status = response.status;
+    requestError.data = payload;
     throw requestError;
   }
   return data;
@@ -131,7 +156,7 @@ async function withBusy(button, label, task) {
   try {
     return await task();
   } catch (error) {
-    notify(error.message || "Something went wrong.", "error");
+    notify(error, "error");
     return null;
   } finally {
     button.innerHTML = original;
@@ -208,6 +233,318 @@ async function refreshAll() {
     showNotice(error.message || "Could not load the console.", "error");
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* Contacts page                                                       */
+/* ------------------------------------------------------------------ */
+
+const CONTACTS_PAGE_SIZE = 50;
+
+function campaignLabel(campaignId) {
+  if (!campaignId) return "—";
+  const campaign = state.campaigns.find((item) => item.id === campaignId);
+  return campaign ? campaign.name : campaignId;
+}
+
+const IMPORT_REASON_ORDER = [
+  "bad_mx",
+  "suppressed",
+  "duplicate",
+  "invalid_format",
+  "missing_email",
+];
+
+function renderImportSummary(result) {
+  const reasons = result.reasons || {};
+  const ordered = [
+    ...IMPORT_REASON_ORDER,
+    ...Object.keys(reasons).filter((reason) => !IMPORT_REASON_ORDER.includes(reason)),
+  ];
+  const parts = ordered
+    .filter((reason) => Number(reasons[reason] || 0) > 0)
+    .map((reason) => `${reason}: ${Number(reasons[reason])}`);
+  const text =
+    Number(result.skipped || 0) === 0
+      ? `Imported ${Number(result.imported || 0)}. No rows skipped.`
+      : `Imported ${Number(result.imported || 0)}. Skipped ${Number(result.skipped || 0)} (${parts.join(
+          ", "
+        )}).`;
+  $("contacts-import-summary-text").textContent = text;
+  $("contacts-import-summary").classList.remove("hidden");
+}
+
+function renderContactsPage() {
+  const empty = $("contacts-empty");
+  const toolbar = $("contacts-toolbar");
+  const wrap = $("contacts-table-wrap");
+  const total = state.contactsTotal;
+
+  if (total === null) {
+    empty.classList.add("hidden");
+    toolbar.classList.add("hidden");
+    wrap.classList.add("hidden");
+    return;
+  }
+
+  if (total === 0) {
+    empty.classList.remove("hidden");
+    toolbar.classList.add("hidden");
+    wrap.classList.add("hidden");
+    $("contacts-range").textContent = "0–0 of 0";
+    return;
+  }
+
+  empty.classList.add("hidden");
+  toolbar.classList.remove("hidden");
+  wrap.classList.remove("hidden");
+
+  const rows = state.contacts
+    .map(
+      (contact) => `<tr>
+        <td>${esc(contact.first_name || "—")}</td>
+        <td>${esc(contact.position || "—")}</td>
+        <td>${esc(contact.company || "—")}</td>
+        <td class="email-cell">${esc(contact.email || "—")}</td>
+        <td>${esc(campaignLabel(contact.campaign_id))}</td>
+        <td class="contacts-row-actions">
+          <button type="button" class="btn btn-danger-ghost btn-sm" data-contact-delete="${esc(
+            contact.email
+          )}">Delete</button>
+        </td>
+      </tr>`
+    )
+    .join("");
+  $("contacts-table-body").innerHTML =
+    rows || `<tr><td colspan="6" class="muted">No contacts on this page.</td></tr>`;
+
+  const start = state.contactsOffset + 1;
+  const end = state.contactsOffset + state.contacts.length;
+  const totalLabel = state.contactsTotalCapped ? `${total}+` : `${total}`;
+  $("contacts-range").textContent = `${start}–${end} of ${totalLabel}`;
+  $("contacts-prev").disabled = state.contactsOffset <= 0;
+  $("contacts-next").disabled = state.contacts.length < CONTACTS_PAGE_SIZE;
+}
+
+async function loadContactsPage(offset = state.contactsOffset, options = {}) {
+  const target = Math.max(0, Number(offset) || 0);
+  const needsTotal = options.refreshTotal || state.contactsTotal === null;
+  const [page, all] = await Promise.all([
+    api(`/api/contacts?limit=${CONTACTS_PAGE_SIZE}&offset=${target}`),
+    needsTotal ? api("/api/contacts?limit=500") : Promise.resolve(null),
+  ]);
+  state.contacts = Array.isArray(page) ? page : [];
+  state.contactsOffset = target;
+  if (all) {
+    state.contactsTotal = Array.isArray(all) ? all.length : 0;
+    state.contactsTotalCapped = state.contactsTotal >= 500;
+  }
+  renderContactsPage();
+}
+
+async function gotoContactsPage(offset) {
+  try {
+    await loadContactsPage(offset);
+  } catch (error) {
+    notify(error.message || "Could not load contacts.", "error");
+  }
+}
+
+async function submitContactImport(formData, button) {
+  await withBusy(button, "Importing…", async () => {
+    const result = await api("/api/contacts/import", { method: "POST", body: formData });
+    closeModal("contacts-import-modal");
+    closeModal("contacts-sheet-modal");
+    renderImportSummary(result);
+    await loadContactsPage(0, { refreshTotal: true });
+    await loadPreflight();
+    notify(
+      Number(result.imported || 0) === 1
+        ? "Imported 1 contact."
+        : `Imported ${Number(result.imported || 0)} contacts.`
+    );
+  });
+}
+
+async function importContactsFile(file) {
+  if (!file) return;
+  const formData = new FormData();
+  formData.append("file", file, file.name);
+  await submitContactImport(formData, $("contacts-choose-csv"));
+}
+
+async function importContactsFromSheet() {
+  const url = $("contacts-sheet-url").value.trim();
+  const errorBox = $("contacts-sheet-error");
+  errorBox.classList.add("hidden");
+  errorBox.textContent = "";
+  if (!url) {
+    errorBox.textContent = "Paste a Google Sheet URL first.";
+    errorBox.classList.remove("hidden");
+    return;
+  }
+  const formData = new FormData();
+  formData.append("sheet_url", url);
+  await submitContactImport(formData, $("contacts-sheet-submit"));
+}
+
+function openImportChooser() {
+  openModal("contacts-import-modal");
+}
+
+function openSheetImport() {
+  closeModal("contacts-import-modal");
+  $("contacts-sheet-error").classList.add("hidden");
+  $("contacts-sheet-url").value = "";
+  openModal("contacts-sheet-modal");
+  $("contacts-sheet-url").focus();
+}
+
+async function deleteContact(email, button) {
+  const confirmed = await confirmAction(
+    "Delete contact?",
+    `${email} will be removed from the global contacts list. This cannot be undone.`,
+    "Delete"
+  );
+  if (!confirmed) return;
+  await withBusy(button, "Deleting…", async () => {
+    await api(`/api/contacts/${encodeURIComponent(email)}`, { method: "DELETE" });
+    if (state.contacts.length === 1 && state.contactsOffset > 0) {
+      state.contactsOffset = Math.max(0, state.contactsOffset - CONTACTS_PAGE_SIZE);
+    }
+    await loadContactsPage(state.contactsOffset, { refreshTotal: true });
+    await loadPreflight();
+    notify("Contact removed.");
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Readiness badge + panel                                             */
+/* ------------------------------------------------------------------ */
+
+function readinessCounts(data) {
+  const checks = Array.isArray(data.checks) ? data.checks : [];
+  return {
+    checks,
+    blocks: checks.filter((check) => check.severity === "block").length,
+    warns: checks.filter((check) => check.severity === "warn").length,
+  };
+}
+
+function renderReadinessBadge(data) {
+  const badge = $("readiness-badge");
+  if (!badge) return;
+  const { blocks, warns } = readinessCounts(data);
+  if (data.blocked) {
+    badge.textContent = `🔴 ${blocks} blocking issue${blocks === 1 ? "" : "s"}`;
+    badge.className = "readiness-badge block";
+  } else if (data.warned) {
+    badge.textContent = `🟡 ${warns} warning${warns === 1 ? "" : "s"}`;
+    badge.className = "readiness-badge warn";
+  } else {
+    badge.textContent = "🟢 Ready";
+    badge.className = "readiness-badge ok";
+  }
+  badge.title = "Open launch readiness checks";
+}
+
+function renderReadinessPanel(data) {
+  const { checks, blocks, warns } = readinessCounts(data);
+  $("readiness-subtitle").textContent = data.blocked
+    ? `${blocks} blocking issue${blocks === 1 ? "" : "s"} must be fixed before sending.`
+    : data.warned
+      ? `${warns} warning${warns === 1 ? "" : "s"}. Sending is still possible.`
+      : "No blocking issues or warnings.";
+
+  $("readiness-checks").innerHTML = checks.length
+    ? checks
+        .map(
+          (check) => `<div class="readiness-check ${esc(check.severity)}">
+            <div class="readiness-check-head">
+              <strong>${esc(check.title)}</strong>
+              <span class="status-chip ${esc(check.severity)}">${esc(check.severity)}</span>
+            </div>
+            <p>${esc(check.detail)}</p>
+            ${
+              check.fix_hint
+                ? `<p class="readiness-fix"><b>Fix:</b> ${esc(check.fix_hint)}</p>`
+                : ""
+            }
+          </div>`
+        )
+        .join("")
+    : '<p class="muted small">No checks returned.</p>';
+}
+
+async function loadPreflight() {
+  const badge = $("readiness-badge");
+  try {
+    const data = await api("/api/preflight");
+    state.preflight = data;
+    renderReadinessBadge(data);
+    return data;
+  } catch (error) {
+    if (badge) {
+      badge.textContent = "⚪ Readiness unavailable";
+      badge.className = "readiness-badge unknown";
+      badge.title = error.message || "Could not load readiness checks.";
+    }
+    return null;
+  }
+}
+
+$("contacts-import-button").addEventListener("click", openImportChooser);
+$("contacts-empty-csv").addEventListener("click", () => $("contacts-file-input").click());
+$("contacts-empty-sheet").addEventListener("click", openSheetImport);
+$("contacts-choose-csv").addEventListener("click", () => $("contacts-file-input").click());
+$("contacts-choose-sheet").addEventListener("click", openSheetImport);
+$("contacts-import-summary-close").addEventListener("click", () => {
+  $("contacts-import-summary").classList.add("hidden");
+});
+$("contacts-file-input").addEventListener("change", async (event) => {
+  const file = (event.target.files || [])[0];
+  event.target.value = "";
+  if (file) await importContactsFile(file);
+});
+$("contacts-sheet-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  importContactsFromSheet();
+});
+$("contacts-prev").addEventListener("click", () => {
+  if (state.contactsOffset > 0) {
+    gotoContactsPage(Math.max(0, state.contactsOffset - CONTACTS_PAGE_SIZE));
+  }
+});
+$("contacts-next").addEventListener("click", () => {
+  if (state.contacts.length >= CONTACTS_PAGE_SIZE) {
+    gotoContactsPage(state.contactsOffset + CONTACTS_PAGE_SIZE);
+  }
+});
+$("contacts-table-body").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-contact-delete]");
+  if (!button) return;
+  deleteContact(button.dataset.contactDelete, button);
+});
+$("readiness-badge").addEventListener("click", async () => {
+  openModal("readiness-modal");
+  if (state.preflight) {
+    renderReadinessPanel(state.preflight);
+    return;
+  }
+  $("readiness-checks").innerHTML = '<p class="muted small">Checking…</p>';
+  const data = await loadPreflight();
+  if (data) {
+    renderReadinessPanel(data);
+  } else {
+    $("readiness-checks").innerHTML = '<div class="notice error">Could not load readiness checks.</div>';
+  }
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  ["readiness-modal", "contacts-import-modal", "contacts-sheet-modal"].forEach((id) => {
+    if (!$(id).classList.contains("hidden")) closeModal(id);
+  });
+});
 
 function renderOverview(data) {
   const totals = data.totals || {};
@@ -473,12 +810,16 @@ function openCampaignModal(campaign = null) {
   $("campaign-unsubscribe").value = campaign?.unsubscribe_base_url || "";
 
   fillSelect($("campaign-sender"), state.senders, "No sender", senderLabel, campaign?.sender_id || "");
+  const defaultTemplate =
+    campaign?.template_id ||
+    state.templates.find((item) => item.name === "first_touch")?.id ||
+    "";
   fillSelect(
     $("campaign-template"),
     state.templates,
     "No template",
     (item) => item.name,
-    campaign?.template_id || ""
+    defaultTemplate
   );
   fillSelect(
     $("campaign-brand"),
@@ -679,12 +1020,13 @@ function numberOrUndefined(id) {
 
 function setFormError(id, message) {
   const notice = $(id);
-  if (!message) {
+  const text = resolveErrorText(message, "");
+  if (!text) {
     notice.classList.add("hidden");
     notice.textContent = "";
     return;
   }
-  notice.textContent = message;
+  notice.textContent = text;
   notice.classList.remove("hidden");
 }
 
@@ -874,8 +1216,16 @@ function renderSenders() {
   list.innerHTML = state.senders
     .map((sender) => {
       const caps = [];
+      const warmupActive = Boolean(sender.warmup_active);
+      const effectiveDaily = Number(
+        sender.effective_daily_cap ?? sender.daily_limit ?? 0
+      );
       if (Number(sender.hourly_limit || 0) > 0) caps.push(`${sender.hourly_limit}/hr`);
-      if (Number(sender.daily_limit || 0) > 0) caps.push(`${sender.daily_limit}/day`);
+      if (warmupActive) {
+        caps.push(`${effectiveDaily}/day warm-up`);
+      } else if (effectiveDaily > 0) {
+        caps.push(`${effectiveDaily}/day`);
+      }
       return `
         <article class="entity-card">
           <div class="entity-head">
@@ -903,6 +1253,11 @@ function renderSenders() {
             }
             <span>Timezone <b>${esc(sender.timezone || "UTC")}</b></span>
             <span>Caps <b>${esc(caps.join(" · ") || "unlimited")}</b></span>
+            ${
+              warmupActive
+                ? `<span>Warm-up <b>${Number(sender.warmup_days_remaining || 0)} day(s) left</b></span>`
+                : ""
+            }
             ${sender.brand ? `<span>Brand <b>${esc(sender.brand)}</b></span>` : ""}
           </div>
         </article>`;
@@ -948,6 +1303,7 @@ function openSenderModal(sender = null) {
   $("sender-timezone").value = sender?.timezone || "UTC";
   $("sender-hourly").value = sender?.hourly_limit || 0;
   $("sender-daily").value = sender?.daily_limit || 0;
+  $("sender-warmup-disabled").checked = Boolean(sender?.warmup_disabled);
   setFormError("sender-form-error", "");
   openModal("sender-modal");
 }
@@ -1031,6 +1387,7 @@ $("sender-form").addEventListener("submit", async (event) => {
     timezone: $("sender-timezone").value.trim() || "UTC",
     hourly_limit: Number($("sender-hourly").value) || 0,
     daily_limit: Number($("sender-daily").value) || 0,
+    warmup_disabled: $("sender-warmup-disabled").checked,
   };
   if (password) payload.password = password;
   if (!sender && !password) {
@@ -1535,10 +1892,16 @@ async function initAuth() {
 
 fillHourSelects();
 renderMapping();
-initAuth().finally(refreshAll);
+initAuth().finally(async () => {
+  await refreshAll();
+  await Promise.allSettled([
+    loadContactsPage(0, { refreshTotal: true }),
+    loadPreflight(),
+  ]);
+});
 
 /* ------------------------------------------------------------------ */
-/* Page swap (5 top-level pages)                                      */
+/* Page swap (6 top-level pages)                                      */
 /* ------------------------------------------------------------------ */
 
 document.querySelectorAll("[data-page]").forEach((button) => {
@@ -1552,6 +1915,11 @@ document.querySelectorAll("[data-page]").forEach((button) => {
       item.classList.toggle("active", active);
       item.setAttribute("aria-selected", String(active));
     });
+    if (page === "contacts" && state.contactsTotal === null) {
+      loadContactsPage(0, { refreshTotal: true }).catch((error) =>
+        notify(error.message || "Could not load contacts.", "error")
+      );
+    }
   });
 });
 
