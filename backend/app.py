@@ -338,6 +338,18 @@ class ContactSummary(BaseModel):
     campaign_id: str
 
 
+class ContactDetail(BaseModel):
+    """Full stored contact used by the composer's edit flow."""
+
+    email: str
+    name: str
+    phone: str = ""
+    company_name: str = ""
+    target_role: str = ""
+    target_industry: str = ""
+    details: str = ""
+
+
 class ImportResult(BaseModel):
     imported: int
     skipped: int
@@ -1205,6 +1217,24 @@ def contacts(
     else:
         summaries = [_contact_summary(contact) for contact in load_contacts()]
     return summaries[offset : offset + limit]
+
+
+@app.get("/api/contacts/{email}", response_model=ContactDetail)
+async def get_contact(email: str) -> ContactDetail:
+    target = (email or "").strip().lower()
+    for contact in load_contacts():
+        if str(contact.get("email") or "").strip().lower() != target:
+            continue
+        return ContactDetail(
+            email=str(contact.get("email") or ""),
+            name=str(contact.get("name") or ""),
+            phone=str(contact.get("phone") or ""),
+            company_name=str(contact.get("company_name") or ""),
+            target_role=str(contact.get("target_role") or ""),
+            target_industry=str(contact.get("target_industry") or ""),
+            details=str(contact.get("details") or ""),
+        )
+    raise HTTPException(status_code=404, detail="Contact not found.")
 
 
 @app.post("/api/contacts/import", response_model=ImportResult)

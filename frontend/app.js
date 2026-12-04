@@ -340,29 +340,58 @@ function renderContacts() {
   });
 }
 
-function selectContact(contact) {
-  state.selectedEmail = contact.email;
-  state.editingEmail = contact.email;
+let contactRequestId = 0;
 
-  // GET /api/contacts returns ContactSummary records. Fields that no longer
-  // exist on that shape (phone, details, industry) are cleared rather than
-  // read from the response.
-  $("pitch-name").value = contact.first_name || "";
-  $("pitch-email").value = contact.email || "";
-  $("pitch-phone").value = "";
-  $("pitch-role").value = contact.position || "";
-  $("pitch-industry").value = "";
-  $("pitch-details").value = "";
-  setCompanySelection(contact.company || "");
+async function selectContact(contact, { detail = null } = {}) {
+  const email = contact.email || contact.id || "";
+  const lookup = contact.id || contact.email || "";
+  const requestId = ++contactRequestId;
+  state.selectedEmail = email;
+  state.editingEmail = email;
+
+  const saveButton = $("pitch-save-button");
+  const removeButton = $("remove-contact-button");
+  hideNotice("contact-detail-notice");
+
+  let record = detail;
+  if (!record) {
+    saveButton.disabled = true;
+    saveButton.textContent = "Loading…";
+    removeButton.disabled = true;
+    try {
+      record = await api(`/api/contacts/${encodeURIComponent(lookup)}`);
+    } catch (error) {
+      if (requestId !== contactRequestId) return;
+      startNewContact();
+      showNotice(
+        "contact-detail-notice",
+        error.status === 404
+          ? "This contact no longer exists."
+          : error.message || "Could not load the contact. Try again.",
+        "error"
+      );
+      return;
+    }
+    if (requestId !== contactRequestId) return;
+  }
+
+  $("pitch-name").value = record.name || contact.first_name || "";
+  $("pitch-email").value = record.email || email;
+  $("pitch-phone").value = record.phone || "";
+  $("pitch-role").value = record.target_role || contact.position || "";
+  $("pitch-industry").value = record.target_industry || "";
+  $("pitch-details").value = record.details || "";
+  setCompanySelection(record.company_name || contact.company || "");
   loadContactDocs();
   loadCompanyDocs();
 
-  $("name").value = contact.first_name || "";
-  $("email").value = contact.email || "";
-  $("context").value = "";
+  $("name").value = record.name || contact.first_name || "";
+  $("email").value = record.email || email;
+  $("context").value = record.details || "";
 
-  $("pitch-save-button").textContent = "Save changes";
-  $("remove-contact-button").disabled = false;
+  saveButton.disabled = false;
+  saveButton.textContent = "Save changes";
+  removeButton.disabled = false;
 
   invalidatePitchPreview();
   invalidateStandardPreview();
@@ -376,8 +405,10 @@ function selectContact(contact) {
 }
 
 function startNewContact() {
+  contactRequestId += 1;
   state.selectedEmail = null;
   state.editingEmail = null;
+  hideNotice("contact-detail-notice");
 
   [
     "pitch-name",
@@ -427,6 +458,7 @@ async function savePitchContact() {
     target_role: $("pitch-role").value.trim(),
     target_industry: $("pitch-industry").value.trim(),
     details: $("pitch-details").value.trim(),
+    context: $("pitch-details").value.trim(),
   };
 
   if (!payload.name || !payload.email) {
@@ -443,7 +475,9 @@ async function savePitchContact() {
     });
     await loadContacts();
     const saved = state.contacts.find((c) => c.email === data.contact.email);
-    if (saved) selectContact(saved);
+    if (saved) {
+      await selectContact(saved, { detail: editing ? null : data.contact });
+    }
     notify(data.message || "Contact saved.");
     return data;
   });
@@ -469,7 +503,9 @@ async function addQuickContact() {
     const data = await api("/api/contacts", { method: "POST", body: JSON.stringify(payload) });
     await loadContacts();
     const saved = state.contacts.find((c) => c.email === data.contact.email);
-    if (saved) selectContact(saved);
+    if (saved) {
+      await selectContact(saved, { detail: data.contact });
+    }
     notify(data.message || "Contact saved.");
   });
 }
