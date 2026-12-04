@@ -875,7 +875,7 @@ async def preflight(
     sender_id: str | None = None, campaign_id: str | None = None
 ):
     """Returns ordered launch-readiness checks for one sender and recipient set."""
-    sender_missing = True
+    sender_missing = False
     credential_error = False
     sender = None
     if sender_id is None and campaign_id is not None:
@@ -894,7 +894,7 @@ async def preflight(
             credential_error = True
             sender_missing = False
         except outreach.OutreachError:
-            pass
+            sender_missing = True
     if sender is None:
         sender = {
             "email": config.SMTP_USER
