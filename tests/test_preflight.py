@@ -238,6 +238,32 @@ def test_preflight_campaign_uses_campaign_sender(monkeypatch, dns_pass):
     assert all(check["id"] != "sender_configured" for check in summary["checks"])
 
 
+def test_preflight_campaign_without_sender_uses_env_without_warning(
+    monkeypatch, dns_pass
+):
+    monkeypatch.setattr(app_module.config, "auth_enabled", lambda: False)
+    monkeypatch.setattr(app_module.config, "APP_BASE_URL", "https://app.example.com")
+    monkeypatch.setattr(app_module.config, "SENDER_CREDENTIAL_KEY", "dedicated-key")
+    monkeypatch.setattr(app_module.config, "SMTP_USER", "sender@example.com")
+    monkeypatch.setattr(app_module.config, "SMTP_PROVIDER", "zoho")
+    monkeypatch.setattr(app_module.config, "DKIM_SELECTOR", "zmail")
+    monkeypatch.setattr(
+        app_module.outreach,
+        "get_campaign",
+        lambda campaign_id: {"id": campaign_id, "sender_id": ""},
+    )
+    monkeypatch.setattr(
+        app_module.outreach,
+        "campaign_report",
+        lambda campaign_id, limit=100: {"recipients": contacts()},
+    )
+
+    summary = asyncio.run(app_module.preflight(campaign_id="cmp_env"))
+
+    assert check_by_id(summary, "dkim")["severity"] == "ok"
+    assert all(check["id"] != "sender_configured" for check in summary["checks"])
+
+
 def test_preflight_falls_back_to_env_when_sender_missing(monkeypatch):
     monkeypatch.setattr(app_module.config, "auth_enabled", lambda: False)
     monkeypatch.setattr(app_module.config, "APP_BASE_URL", "")
