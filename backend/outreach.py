@@ -58,6 +58,20 @@ DEFAULT_MAPPING = {
     "business_email": "Business Email",
 }
 
+FIRST_TOUCH_TEMPLATE_NAME = "first_touch"
+FIRST_TOUCH_SUBJECT = "{{First Name}} — quick question about {{Company Name}}"
+FIRST_TOUCH_BODY = (
+    "Hi {{First Name}},\n"
+    "\n"
+    "I saw you're {{Position}} at {{Company Name}} — {{one specific observation}}.\n"
+    "\n"
+    "{{one sentence about the single service most relevant to your role}}.\n"
+    "\n"
+    "Worth a 10-minute chat this week?\n"
+    "\n"
+    "{{signature}}"
+)
+
 _EMPTY_STATE = {
     "senders": [],
     "brands": [],
@@ -198,6 +212,53 @@ def _require(items: list[dict], item_id: str, label: str) -> dict:
     if not item:
         raise OutreachError(f"{label} not found.", 404)
     return item
+
+
+def _default_template_id(templates: list[dict]) -> str:
+    """Prefers first_touch, then the first existing template as a fallback."""
+    first_touch = next(
+        (item for item in templates if item.get("name") == FIRST_TOUCH_TEMPLATE_NAME),
+        None,
+    )
+    if first_touch:
+        return str(first_touch.get("id") or "")
+    return str(templates[0].get("id") or "") if templates else ""
+
+
+def seed_default_templates() -> dict[str, Any]:
+    """Ensures first_touch exists; never overwrites an existing template.
+
+    The check and insert run inside one storage mutation, so concurrent
+    startups cannot create a duplicate and a user-edited first_touch is
+    returned untouched.
+    """
+
+    def mutator(state: dict[str, Any]) -> dict[str, Any]:
+        existing = next(
+            (
+                item
+                for item in state["templates"]
+                if item.get("name") == FIRST_TOUCH_TEMPLATE_NAME
+            ),
+            None,
+        )
+        if existing:
+            return existing
+        now = _iso()
+        template = {
+            "id": _new_id("tpl"),
+            "name": FIRST_TOUCH_TEMPLATE_NAME,
+            "brand_id": "",
+            "subject": FIRST_TOUCH_SUBJECT,
+            "body": FIRST_TOUCH_BODY,
+            "prompt": "",
+            "created_at": now,
+            "updated_at": now,
+        }
+        state["templates"].append(template)
+        return template
+
+    return _mutate(mutator)
 
 
 # ---------------------------------------------------------------------------
@@ -1586,6 +1647,8 @@ def create_campaign(payload: dict[str, Any]) -> dict[str, Any]:
     _campaign_defaults(campaign)
 
     def mutator(state: dict[str, Any]) -> dict[str, Any]:
+        if not campaign["template_id"]:
+            campaign["template_id"] = _default_template_id(state["templates"])
         if campaign["sender_id"] and not _find(state["senders"], campaign["sender_id"]):
             raise OutreachError("Selected sender account does not exist.")
         if campaign["template_id"] and not _find(state["templates"], campaign["template_id"]):

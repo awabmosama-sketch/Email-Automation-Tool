@@ -473,12 +473,16 @@ function openCampaignModal(campaign = null) {
   $("campaign-unsubscribe").value = campaign?.unsubscribe_base_url || "";
 
   fillSelect($("campaign-sender"), state.senders, "No sender", senderLabel, campaign?.sender_id || "");
+  const defaultTemplate =
+    campaign?.template_id ||
+    state.templates.find((item) => item.name === "first_touch")?.id ||
+    "";
   fillSelect(
     $("campaign-template"),
     state.templates,
     "No template",
     (item) => item.name,
-    campaign?.template_id || ""
+    defaultTemplate
   );
   fillSelect(
     $("campaign-brand"),

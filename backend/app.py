@@ -1706,6 +1706,7 @@ def _start_outreach_worker() -> None:
     # queue, so a Vercel deploy without DATABASE_URL degrades to "worker
     # disabled" instead of failing every route; cron ticks are guarded in
     # outreach.process_queue().
+    outreach.seed_default_templates()
     outreach.start_worker()
 
 
