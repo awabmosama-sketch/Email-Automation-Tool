@@ -83,9 +83,25 @@ const esc = (value) =>
     (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch])
   );
 
+function formatApiError(data, fallback) {
+  const payload = data && typeof data === "object" ? data : {};
+  if (payload.error && payload.reference && !payload.detail) {
+    return `${payload.error} (Reference: ${payload.reference})`;
+  }
+  return payload.detail || payload.message || fallback;
+}
+
+function resolveErrorText(messageOrError, fallback = "Something went wrong.") {
+  if (typeof messageOrError === "string") return messageOrError;
+  if (messageOrError && typeof messageOrError === "object") {
+    return formatApiError(messageOrError.data, messageOrError.message || fallback);
+  }
+  return String(messageOrError ?? fallback);
+}
+
 function notify(message, type = "success") {
   const toast = $("toast");
-  toast.textContent = message;
+  toast.textContent = resolveErrorText(message);
   toast.className = `toast${type === "error" ? " error" : ""}`;
   window.clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => toast.classList.add("hidden"), 4500);
@@ -93,7 +109,7 @@ function notify(message, type = "success") {
 
 function showNotice(message, type = "info") {
   const notice = $("console-notice");
-  notice.textContent = message;
+  notice.textContent = resolveErrorText(message);
   notice.className = `notice${type === "error" ? " error" : type === "success" ? " info" : ""}`;
   notice.classList.remove("hidden");
 }
@@ -120,13 +136,14 @@ async function api(path, options = {}) {
   }
   if (!response.ok) {
     const label = `${(config.method || "GET").toUpperCase()} ${path.split("?")[0]}`;
-    const friendly = data.error && data.reference && !data.detail;
-    const message = friendly
-      ? `${data.error} (Reference: ${data.reference})`
-      : data.detail || data.message || `Request failed (${response.status}) for ${label}.`;
+    const payload = data && typeof data === "object" ? data : {};
+    const message = formatApiError(
+      payload,
+      `Request failed (${response.status}) for ${label}.`
+    );
     const requestError = new Error(message);
     requestError.status = response.status;
-    requestError.data = data;
+    requestError.data = payload;
     throw requestError;
   }
   return data;
@@ -139,7 +156,7 @@ async function withBusy(button, label, task) {
   try {
     return await task();
   } catch (error) {
-    notify(error.message || "Something went wrong.", "error");
+    notify(error, "error");
     return null;
   } finally {
     button.innerHTML = original;
@@ -1003,12 +1020,13 @@ function numberOrUndefined(id) {
 
 function setFormError(id, message) {
   const notice = $(id);
-  if (!message) {
+  const text = resolveErrorText(message, "");
+  if (!text) {
     notice.classList.add("hidden");
     notice.textContent = "";
     return;
   }
-  notice.textContent = message;
+  notice.textContent = text;
   notice.classList.remove("hidden");
 }
 

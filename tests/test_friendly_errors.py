@@ -12,33 +12,41 @@ from backend import config, outreach, preflight, sheets
 from backend.credential_crypto import CredentialDecryptError
 
 
-@app_module.app.get("/__test__/unhandled")
-def _raise_unhandled():
-    raise RuntimeError("kaboom")
+@pytest.fixture(scope="module")
+def _error_routes():
+    routes_before = list(app_module.app.router.routes)
 
+    @app_module.app.get("/__test__/unhandled")
+    def _raise_unhandled():
+        raise RuntimeError("kaboom")
 
-@app_module.app.get("/__test__/http-error")
-def _raise_http_error():
-    raise HTTPException(status_code=400, detail="Validation failed.")
+    @app_module.app.get("/__test__/http-error")
+    def _raise_http_error():
+        raise HTTPException(status_code=400, detail="Validation failed.")
 
+    @app_module.app.get("/__test__/outreach-error")
+    def _raise_outreach_error():
+        raise outreach.OutreachError("Outreach failed.", 409)
 
-@app_module.app.get("/__test__/outreach-error")
-def _raise_outreach_error():
-    raise outreach.OutreachError("Outreach failed.", 409)
+    @app_module.app.get("/__test__/sheets-error")
+    def _raise_sheets_error():
+        raise sheets.SheetsError("Sheet failed.")
 
-
-@app_module.app.get("/__test__/sheets-error")
-def _raise_sheets_error():
-    raise sheets.SheetsError("Sheet failed.")
+    try:
+        yield
+    finally:
+        app_module.app.router.routes[:] = routes_before
+        app_module.app.openapi_schema = None
 
 
 @pytest.fixture
-def client(monkeypatch, tmp_path):
+def client(_error_routes, monkeypatch, tmp_path):
     monkeypatch.setattr(app_module.config, "auth_enabled", lambda: False)
     monkeypatch.setattr(app_module.database, "is_configured", lambda: False)
     monkeypatch.setattr(
         app_module.config, "SUPPRESSIONS_FILE", tmp_path / "suppressions.csv"
     )
+    monkeypatch.setattr(app_module, "_rate_buckets", {})
     # Starlette re-raises after the catch-all handler sends its response, so the
     # test client must not re-raise server exceptions.
     return TestClient(app_module.app, raise_server_exceptions=False)
@@ -62,6 +70,7 @@ def test_unhandled_exception_reference_is_logged(client, caplog):
     reference = response.json()["reference"]
     assert f"unhandled_error ref={reference}" in caplog.text
     assert "path=/__test__/unhandled" in caplog.text
+    assert "kaboom" in caplog.text
 
 
 def test_http_exception_body_unchanged(client):
@@ -70,7 +79,9 @@ def test_http_exception_body_unchanged(client):
     response = client.get("/__test__/http-error")
 
     assert response.status_code == 400
-    assert response.json() == {"detail": "Validation failed."}
+    body = response.json()
+    assert body == {"detail": "Validation failed."}
+    assert not ({"error", "reference", "next_step"} & body.keys())
 
 
 def test_outreach_error_body_unchanged(client):
@@ -119,7 +130,8 @@ def test_config_error_body_unchanged(client, monkeypatch):
 
 def test_credential_decrypt_error_body_unchanged(client, monkeypatch):
     """Pre-T8 shape for this route: /api/preflight catches CredentialDecryptError
-    and returns a 200 summary with a blocking ``sender_credentials`` check.
+    and returns HTTP 200 with ``{"blocked": True, "checks": [{"id":
+    "sender_credentials", "severity": "block", ...}], ...}``.
 
     There is no app-level CredentialDecryptError exception handler; the route
     handles it in-place. The response must stay a readiness summary, not an
