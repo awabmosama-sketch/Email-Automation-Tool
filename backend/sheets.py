@@ -507,16 +507,15 @@ def _resolve_index(headers: list[str], header_name: str) -> int | None:
     return None
 
 
-def extract_leads(
+def map_table_rows(
     table: dict[str, Any],
     column_map: dict[str, str],
-    *,
-    prefer_personal: bool = False,
-) -> dict[str, Any]:
-    """Maps raw sheet rows to the five allowed lead fields.
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Maps raw table rows to the five allowed lead fields, without validating.
 
-    Returns ``{"leads": [...], "skipped": [...], "duplicates": n, "warnings": [...]}``.
-    The returned lead dictionaries intentionally contain no phone field.
+    Sheet imports, CSV imports, and :func:`extract_leads` all use this helper so
+    header detection and phone-column exclusion live in one place. Phone, mobile,
+    and telephone columns never appear in the returned dictionaries.
     """
     headers: list[str] = table.get("headers", [])
     rows: list[list[str]] = table.get("data_rows") or table.get("rows") or []
@@ -527,7 +526,10 @@ def extract_leads(
         mapped_header = (column_map or {}).get(field) or ""
         index = _resolve_index(headers, mapped_header) if mapped_header else None
         if mapped_header and index is None:
-            warnings.append(f"Column '{mapped_header}' was not found; {LEAD_FIELD_LABELS[field]} will be blank.")
+            warnings.append(
+                f"Column '{mapped_header}' was not found; "
+                f"{LEAD_FIELD_LABELS[field]} will be blank."
+            )
         indexes[field] = index
 
     if indexes.get("business_email") is None and indexes.get("personal_email") is None:
@@ -535,11 +537,7 @@ def extract_leads(
             "Map at least one email column (Business Email or Personal Email) before importing."
         )
 
-    leads: list[dict[str, Any]] = []
-    skipped: list[dict[str, Any]] = []
-    seen_emails: set[str] = set()
-    duplicates = 0
-
+    mapped: list[dict[str, Any]] = []
     for offset, row in enumerate(rows):
         row_number = offset + (2 if table.get("has_header") else 1)
 
@@ -552,10 +550,46 @@ def extract_leads(
         first_name = cell("first_name")
         # A "Full Name" column is useful, but we only keep the first token.
         first_name = first_name.split()[0] if first_name.split() else ""
-        position = cell("position")
-        company_name = cell("company_name")
-        personal_email = cell("personal_email").lower()
-        business_email = cell("business_email").lower()
+        mapped.append(
+            {
+                "row_number": row_number,
+                "source_row": row_number,
+                "first_name": first_name[:100],
+                "position": cell("position")[:150],
+                "company_name": cell("company_name")[:150],
+                "personal_email": cell("personal_email").lower()[:320],
+                "business_email": cell("business_email").lower()[:320],
+            }
+        )
+    return mapped, warnings
+
+
+def extract_leads(
+    table: dict[str, Any],
+    column_map: dict[str, str],
+    *,
+    prefer_personal: bool = False,
+) -> dict[str, Any]:
+    """Maps raw sheet rows to the five allowed lead fields.
+
+    Returns ``{"leads": [...], "skipped": [...], "duplicates": n, "warnings": [...]}``.
+    The returned lead dictionaries intentionally contain no phone field.
+    """
+    rows = table.get("data_rows") or table.get("rows") or []
+    mapped_rows, warnings = map_table_rows(table, column_map)
+
+    leads: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    seen_emails: set[str] = set()
+    duplicates = 0
+
+    for mapped in mapped_rows:
+        row_number = mapped["row_number"]
+        first_name = mapped["first_name"]
+        position = mapped["position"]
+        company_name = mapped["company_name"]
+        personal_email = mapped["personal_email"]
+        business_email = mapped["business_email"]
 
         personal_ok = is_valid_format(personal_email) and not is_blocked_domain(personal_email)
         business_ok = is_valid_format(business_email) and not is_blocked_domain(business_email)
@@ -610,6 +644,43 @@ def extract_leads(
         "warnings": warnings,
         "total_rows": len(rows),
     }
+
+
+def parse_csv_bytes(raw: bytes) -> list[dict[str, Any]]:
+    """Maps an uploaded CSV into the five allowed lead fields.
+
+    Uses the same header auto-mapping and phone-column exclusion as the Google
+    Sheet importer. Parse failures raise :class:`SheetError` with a
+    ``"Could not read CSV: ..."`` message.
+    """
+    if not raw:
+        raise SheetError("Could not read CSV: the file is empty.")
+
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as error:
+        raise SheetError(f"Could not read CSV: {error}") from error
+
+    try:
+        records = list(csv.reader(io.StringIO(text), strict=True))
+    except csv.Error as error:
+        raise SheetError(f"Could not read CSV: {error}") from error
+
+    records = [[str(cell or "").strip() for cell in record] for record in records]
+    records = [record for record in records if any(record)]
+    if not records:
+        raise SheetError("Could not read CSV: the file is empty.")
+
+    headers = [cell or f"Column {index + 1}" for index, cell in enumerate(records[0])]
+    width = len(headers)
+    data_rows = [(row + [""] * width)[:width] for row in records[1:]]
+    table = {"headers": headers, "data_rows": data_rows, "has_header": True}
+
+    try:
+        mapped, _warnings = map_table_rows(table, auto_map_headers(headers))
+    except SheetError as error:
+        raise SheetError(f"Could not read CSV: {error}") from error
+    return mapped
 
 
 def inspect_sheet(
@@ -880,7 +951,9 @@ __all__ = [
     "fetch_leads",
     "fetch_table",
     "inspect_sheet",
+    "map_table_rows",
     "normalize_header",
+    "parse_csv_bytes",
     "parse_sheet_url",
     "preview_sheet",
     "sample_lead",

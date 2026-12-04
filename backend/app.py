@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -44,7 +44,7 @@ from .sender import (
     test_account,
     wrap_in_html,
 )
-from .verifier import is_blocked_domain, is_valid_format, verify
+from .verifier import has_mx_record, is_blocked_domain, is_valid_format, verify
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -325,6 +325,24 @@ class ContactRequest(BaseModel):
     target_industry: str = Field(default="", max_length=100)
     details: str = Field(default="", max_length=1000)
     context: str = Field(default="", max_length=1000)
+
+
+class ContactSummary(BaseModel):
+    """Contact shape shared by imports and the paginated listing."""
+
+    id: str
+    email: str
+    first_name: str
+    position: str
+    company: str
+    campaign_id: str
+
+
+class ImportResult(BaseModel):
+    imported: int
+    skipped: int
+    reasons: dict[str, int]
+    contacts: list[ContactSummary]
 
 
 class SendRequest(BaseModel):
@@ -1084,10 +1102,170 @@ def ensure_owner_exists(owner_type: str, owner_key: str) -> tuple[str, str]:
     return owner_type, owner_key
 
 
-@app.get("/api/contacts")
-def contacts() -> dict[str, Any]:
-    rows = load_contacts()
-    return {"contacts": rows, "count": len(rows)}
+def _contact_summary(contact: dict[str, Any]) -> ContactSummary:
+    name = str(contact.get("name") or "").strip()
+    return ContactSummary(
+        id=str(contact.get("email") or ""),
+        email=str(contact.get("email") or ""),
+        first_name=name.split()[0] if name.split() else "",
+        position=str(contact.get("target_role") or ""),
+        company=str(contact.get("company_name") or ""),
+        campaign_id="",
+    )
+
+
+def _recipient_summary(recipient: dict[str, Any]) -> ContactSummary:
+    return ContactSummary(
+        id=str(recipient.get("id") or ""),
+        email=str(recipient.get("email") or ""),
+        first_name=str(recipient.get("first_name") or ""),
+        position=str(recipient.get("position") or ""),
+        company=str(recipient.get("company_name") or ""),
+        campaign_id=str(recipient.get("campaign_id") or ""),
+    )
+
+
+def _import_email(row: dict[str, Any]) -> tuple[str, str]:
+    """Returns ``(email, reason)`` for one mapped import row."""
+    business = str(row.get("business_email") or "").strip().lower()
+    personal = str(row.get("personal_email") or "").strip().lower()
+    if not business and not personal:
+        return "", "missing_email"
+    for candidate in (business, personal):
+        if not candidate:
+            continue
+        if is_valid_format(candidate) and not is_blocked_domain(candidate):
+            return candidate, ""
+    return "", "invalid_format"
+
+
+def _classify_import_rows(
+    rows: list[dict[str, Any]], existing_emails: set[str]
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    accepted: list[dict[str, Any]] = []
+    reasons: dict[str, int] = {}
+    seen: set[str] = set()
+
+    def skip(reason: str) -> None:
+        reasons[reason] = reasons.get(reason, 0) + 1
+
+    for row in rows:
+        email, reason = _import_email(row)
+        if reason:
+            skip(reason)
+            continue
+        if not has_mx_record(email):
+            skip("bad_mx")
+            continue
+        if suppressions.is_suppressed(email):
+            skip("suppressed")
+            continue
+        if email in seen or email in existing_emails:
+            skip("duplicate")
+            continue
+        seen.add(email)
+        accepted.append({**row, "email": email})
+    return accepted, reasons
+
+
+def _save_global_contacts(rows: list[dict[str, Any]]) -> list[dict[str, str]]:
+    contacts = [
+        {
+            "name": str(row.get("first_name") or "there"),
+            "email": str(row["email"]),
+            "phone": "",
+            "company_name": str(row.get("company_name") or ""),
+            "target_role": str(row.get("position") or ""),
+            "target_industry": "",
+            "details": "",
+        }
+        for row in rows
+    ]
+    if database.is_configured():
+        for contact in contacts:
+            database.insert_contact(contact)
+        return contacts
+
+    write_contacts(load_contacts() + contacts)
+    return contacts
+
+
+@app.get("/api/contacts", response_model=list[ContactSummary])
+def contacts(
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    campaign_id: str | None = Query(None),
+) -> list[ContactSummary]:
+    campaign_id = (campaign_id or "").strip()
+    if campaign_id:
+        summaries = [
+            _recipient_summary(recipient)
+            for recipient in outreach.list_campaign_recipients(campaign_id)
+        ]
+    else:
+        summaries = [_contact_summary(contact) for contact in load_contacts()]
+    return summaries[offset : offset + limit]
+
+
+@app.post("/api/contacts/import", response_model=ImportResult)
+async def import_contacts(
+    campaign_id: str | None = Form(None),
+    sheet_url: str | None = Form(None),
+    file: UploadFile | None = File(None),
+) -> ImportResult:
+    campaign_id = (campaign_id or "").strip()
+    sheet_url = (sheet_url or "").strip()
+    if bool(sheet_url) == (file is not None):
+        raise HTTPException(
+            status_code=400,
+            detail="Provide exactly one source: a Google Sheet URL or a CSV file.",
+        )
+    if campaign_id:
+        outreach.get_campaign(campaign_id)
+
+    if file is not None:
+        raw = await file.read()
+        try:
+            rows = sheets.parse_csv_bytes(raw)
+        except sheets.SheetsError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+    else:
+        try:
+            table = sheets.fetch_table(sheet_url)
+            rows, _warnings = sheets.map_table_rows(
+                table, sheets.auto_map_headers(table["headers"])
+            )
+        except sheets.SheetsError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
+    if campaign_id:
+        existing_emails = {
+            str(recipient.get("email") or "").lower()
+            for recipient in outreach.list_campaign_recipients(campaign_id)
+        }
+    else:
+        existing_emails = {
+            str(contact.get("email") or "").lower() for contact in load_contacts()
+        }
+
+    accepted, reasons = _classify_import_rows(rows, existing_emails)
+
+    if campaign_id:
+        summaries = [
+            _recipient_summary(recipient)
+            for recipient in outreach.import_recipients(campaign_id, accepted)
+        ]
+    else:
+        summaries = [
+            _contact_summary(contact) for contact in _save_global_contacts(accepted)
+        ]
+
+    return ImportResult(
+        imported=len(summaries),
+        skipped=sum(reasons.values()),
+        reasons=reasons,
+        contacts=summaries,
+    )
 
 
 @app.post("/api/contacts", status_code=201)

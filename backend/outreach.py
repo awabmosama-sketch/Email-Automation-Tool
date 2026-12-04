@@ -1149,6 +1149,73 @@ def requeue(campaign_id: str, statuses: set[str] | None = None) -> dict[str, Any
     return _mutate(mutator)
 
 
+def list_campaign_recipients(campaign_id: str) -> list[dict[str, Any]]:
+    """Returns every recipient for a campaign in insertion order."""
+    state = load_state()
+    _require(state["campaigns"], campaign_id, "Campaign")
+    return [
+        recipient
+        for recipient in state["recipients"]
+        if recipient.get("campaign_id") == campaign_id
+    ]
+
+
+def import_recipients(
+    campaign_id: str, contacts: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Appends validated contacts to a campaign without scheduling sends.
+
+    Import never starts, pauses, or otherwise changes the campaign status and
+    never calls the scheduler; rows are stored as ``queued`` only.
+    """
+    now = _now()
+
+    def mutator(state: dict[str, Any]) -> list[dict[str, Any]]:
+        campaign = _require(state["campaigns"], campaign_id, "Campaign")
+        existing = {
+            (recipient.get("email") or "").lower()
+            for recipient in state["recipients"]
+            if recipient.get("campaign_id") == campaign_id
+        }
+        if len(state["recipients"]) + len(contacts) > MAX_RECIPIENTS:
+            raise OutreachError(
+                f"This workspace can hold at most {MAX_RECIPIENTS} leads. "
+                "Archive or delete an old campaign first.",
+                409,
+            )
+        added: list[dict[str, Any]] = []
+        for contact in contacts:
+            email = str(contact.get("email") or "").strip().lower()
+            if not email or email in existing:
+                continue
+            existing.add(email)
+            recipient = {
+                "id": _new_id("rcp"),
+                "campaign_id": campaign_id,
+                "sender_id": campaign.get("sender_id", ""),
+                "first_name": str(contact.get("first_name") or "")[:100],
+                "position": str(contact.get("position") or "")[:150],
+                "company_name": str(contact.get("company_name") or "")[:150],
+                "personal_email": str(contact.get("personal_email") or "")[:320],
+                "business_email": str(contact.get("business_email") or "")[:320],
+                "email": email,
+                "source_row": contact.get("source_row"),
+                "status": "queued",
+                "scheduled_at": "",
+                "sent_at": "",
+                "attempts": 0,
+                "error": "",
+                "subject": "",
+                "created_at": _iso(now),
+                "updated_at": _iso(now),
+            }
+            state["recipients"].append(recipient)
+            added.append(recipient)
+        return added
+
+    return _mutate(mutator)
+
+
 def add_leads(campaign_id: str, leads: list[dict[str, Any]]) -> dict[str, Any]:
     """Adds mapped sheet leads to a campaign, skipping duplicates and invalid rows."""
     now = _now()
