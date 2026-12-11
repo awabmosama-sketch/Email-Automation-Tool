@@ -1706,6 +1706,7 @@ function renderReport(report) {
   const filterMatch = (recipient) => {
     if (filter === "replied") return recipient.status === "replied";
     if (filter === "bounced") return recipient.status === "bounced";
+    if (filter === "deduped") return recipient.status === "deduped";
     if (filter === "awaiting") return recipient.status === "awaiting_followup";
     return true;
   };
@@ -1738,12 +1739,23 @@ function renderReport(report) {
                 : ""
             }`
           : recipient.sequence_stop_reason || "";
+      // A deduplicated row was never sent: show who pitched it and when.
+      const dedupState =
+        recipient.deduped_by_status && recipient.deduped_by_status !== "sent"
+          ? ` (${String(recipient.deduped_by_status).replace(/_/g, " ")})`
+          : "";
+      const statusTitle =
+        recipient.status === "deduped"
+          ? `Already pitched in ${recipient.deduped_by_campaign_name || "another campaign"} on ${
+              fmtDate(recipient.deduped_at) || "an earlier date"
+            }${dedupState}`
+          : replyTitle;
       return `<tr>
         <td class="email-cell">${esc(recipient.email)}</td>
         <td>${esc(recipient.first_name || "—")}<br><span class="muted small">${esc(
           recipient.company_name || ""
         )}</span></td>
-        <td title="${esc(replyTitle)}">${statusChip(recipient.status)}</td>
+        <td title="${esc(statusTitle)}">${statusChip(recipient.status)}</td>
         <td>${Number(recipient.followup_step || 0)}</td>
         <td class="muted small">${esc(fmtDate(recipient.next_followup_at))}</td>
         <td><select data-recipient="${esc(recipient.id)}" aria-label="Update status">${options}</select></td>
@@ -1778,6 +1790,7 @@ function renderReport(report) {
       ${reportTile("Pending follow-up", counts.pending_followup ?? counts.awaiting_followup ?? 0)}
       ${reportTile("Queued", (counts.queued ?? 0) + (counts.scheduled ?? 0))}
       ${reportTile("Bounced", counts.bounced ?? 0)}
+      ${reportTile("Deduplicated", counts.deduped ?? 0)}
       ${reportTile("Inboxed", counts.inboxed ?? 0)}
       ${reportTile("Spam alerts", counts.spam_alert ?? 0)}
       ${reportTile("Failed", counts.failed ?? 0)}
@@ -1791,6 +1804,7 @@ function renderReport(report) {
           ["all", "All"],
           ["replied", "Replied"],
           ["bounced", "Bounced"],
+          ["deduped", "Deduplicated"],
           ["awaiting", "Awaiting follow-up"],
         ]
           .map(

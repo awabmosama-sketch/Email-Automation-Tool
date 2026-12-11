@@ -171,7 +171,8 @@
 .status-chip.scheduled,
 .status-chip.queued,
 .status-chip.sending { color: #2d5f8a; background: #eef5fb; border-color: #cddfef; }
-.status-chip.skipped { color: var(--muted); }
+.status-chip.skipped,
+.status-chip.deduped { color: var(--muted); }
 
 /* ---------- IMAP reply detection ---------- */
 .imap-block {
