@@ -9,6 +9,7 @@ email-automation/
 ├── backend/
 │   ├── app.py          # FastAPI routes, contact/send workflows, pitch + campaign APIs
 │   ├── outreach.py     # Campaigns, senders, brands, templates, queue, reporting
+│   ├── reply_tracker.py # IMAP reply/bounce detection and per-sender health
 │   ├── sheets.py       # Google Sheets parsing, header mapping, phone exclusion
 │   ├── credential_crypto.py # Fernet encryption for stored sender secrets
 │   ├── companies.py    # Pitching company profiles, services, and brand tones
@@ -229,6 +230,32 @@ Each campaign enforces:
 A campaign can attach up to five follow-up steps (1–60 days after the previous send). Each step uses its own template and is threaded with `In-Reply-To`/`References`, so it stays in the original conversation. Follow-ups consume exactly the same campaign and sender hourly/daily budget as initial sends; there is no separate follow-up allowance. A bounce, failure, suppression, unsubscribe, or detected reply stops the sequence, and a bounce on any step cancels the remaining steps by default.
 
 Long-running processes start an in-process worker (`QUEUE_WORKER_ENABLED=true`, tick every `QUEUE_TICK_SECONDS`). On Vercel the project includes a one-minute cron for `/api/queue/tick`; set `CRON_SECRET` in the project (Vercel sends it as `Authorization: Bearer …`). The same endpoint accepts `X-Queue-Secret` or `?secret=`. The **Run queue now** button calls it from the dashboard.
+
+### Reply and bounce detection (IMAP)
+
+Each sender can poll its mailbox for human replies and NDRs. Enable **Poll this mailbox for replies** in the sender editor's Authentication step and save. The IMAP host, port, and security mode are optional; when the host is blank the provider default applies:
+
+| Provider | IMAP host | Port | Security |
+|---|---|---|---|
+| `zoho` | `imap.zoho.com` | 993 | SSL |
+| `gmail` | `imap.gmail.com` | 993 | SSL |
+| custom `smtp` | user-supplied | user-supplied | SSL (STARTTLS on 143 is supported) |
+
+Outlook senders are legacy and have no IMAP default. The IMAP login falls back to the sender's SMTP username when no IMAP username is set, and reuses the same stored app password (never duplicated in state).
+
+Detection runs once per poll interval and only in the background:
+
+- **Human reply** — matched by `In-Reply-To`/`References` threading, or by sender address + `Re:` subject after `sent_at`. The recipient becomes `replied`, `replied_at`/`reply_message_id`/`reply_snippet`/`reply_kind` are recorded, a `Replied:` event is written, and every pending follow-up is cancelled.
+- **Auto-reply** — an `Auto-Submitted: auto-replied|auto-generated` header, an auto-reply subject prefix (`automatic reply`, `auto-reply`, `out of office`, `ooo:`), or `Precedence: auto_reply` marks `reply_kind = "auto_reply"` and stores the snippet, but **does not** change status or cancel follow-ups. Product decision: an out-of-office message is not a real reply, so the sequence continues. A future config flag can flip this without changing the detection code.
+- **Bounce (NDR)** — a `multipart/report` with `report-type=delivery-status`, or a `postmaster@` sender, is parsed for the failed recipient and the diagnostic string. That recipient becomes `bounced`, the reason is stored, and follow-ups stop.
+
+Processed `Message-ID`s are kept per sender (last 1000) so re-reading an overlapping UID range is a no-op; `last_imap_uid` limits the next search. The per-sender health fields (`last_imap_checked_at`, `last_imap_error`, `last_imap_error_kind`, `last_imap_uid`) are on the sender record and are returned by `GET /api/senders` and `GET /api/senders/{id}` so the console can show them.
+
+Scheduling follows the queue path: a long-lived process runs the poller on its own worker thread every `IMAP_POLL_INTERVAL_SECONDS` (default 600 = 10 minutes) and does not start it when `VERCEL` is set. Serverless deployments call `POST /api/replies/tick` from a cron instead (same `CRON_SECRET` authentication as the queue tick, and the same `DATABASE_URL` requirement outside development). Both paths call `imap_poll_once()`. A per-sender in-process lock prevents two ticks in one process from fetching the same mailbox; across multiple processes the lock is local only, so run the poller from a single point (the worker or one cron).
+
+A single sender's failure never stops the poll or the queue: auth, connection, and protocol errors are recorded on that sender and logged at WARNING, then the loop moves on. The sender editor's **Test IMAP** button calls `POST /api/senders/{id}/imap-test` and shows the server's error verbatim.
+
+> **Zoho Free plan limitation.** Zoho's Free plan does not include IMAP: the server rejects the login with a plan-restriction error (for example `feature not available for your account`). The app records that reason verbatim, shows it in red on the sender, and keeps sending through SMTP; the send queue is unaffected. To read replies on Zoho, upgrade the mailbox to **Mail Lite** (or higher), or switch the sender to a provider whose plan includes IMAP. The console also shows this hint automatically when a Zoho sender reports an `auth` error.
 
 ### Reporting
 
