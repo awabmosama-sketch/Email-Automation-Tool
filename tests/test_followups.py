@@ -280,6 +280,8 @@ def test_threading_headers_are_well_formed(monkeypatch):
     claim = outreach.claim_due()[0]
 
     assert claim["in_reply_to"] == second
+    sender_domain = state["senders"][0]["email"].rsplit("@", 1)[-1]
+    assert claim["message_id"].endswith(f"@{sender_domain}>")
     parts = claim["references"].split(" ")
     assert parts[:2] == [first, second]
     assert all(part.startswith("<") and part.endswith(">") for part in parts)
@@ -329,3 +331,53 @@ def test_followup_count_is_capped(monkeypatch, tmp_path):
     with pytest.raises(outreach.OutreachError) as error:
         outreach.create_campaign({"name": "Direct", "followups": steps})
     assert error.value.status_code == 422
+
+
+def test_awaiting_followup_is_not_counted_as_fully_sent():
+    state = _state()
+    state["recipients"] = [
+        _recipient(
+            status="awaiting_followup",
+            id=f"rcp_{index}",
+            email=f"lead{index}@example.com",
+            followup_step=1,
+        )
+        for index in range(10)
+    ]
+
+    counts = outreach._campaign_counts(state, state["campaigns"][0])
+
+    assert counts["sent"] == 10
+    assert counts["fully_sent"] == 0
+    assert counts["pending_followup"] == 10
+    assert counts["awaiting_followup"] == 10
+
+
+def test_followup_subject_does_not_double_re_prefix():
+    assert outreach.followup_subject("Re: Quick question") == "Re: Quick question"
+    assert outreach.followup_subject("Quick question") == "Re: Quick question"
+
+
+def test_sequence_stop_reason_is_recorded_on_suppression(monkeypatch):
+    state = _state(followups=[{"delay_days": 3, "template_id": "tpl_f1"}])
+    state["recipients"] = [
+        _recipient(
+            status="awaiting_followup",
+            sent_at=_at(),
+            message_id="<prior@example.com>",
+            thread_references=["<prior@example.com>"],
+            followup_step=0,
+            next_followup_at=_at(minutes=-1),
+            subject="Original subject",
+        )
+    ]
+    _wire(monkeypatch, state)
+    monkeypatch.setattr(outreach, "has_replied", lambda recipient: True)
+
+    outreach.process_queue(max_sends=1)
+
+    recipient = state["recipients"][0]
+    assert recipient["sequence_complete"] is True
+    assert recipient["sequence_stop_reason"] == (
+        "Follow-up sequence stopped: reply detected."
+    )

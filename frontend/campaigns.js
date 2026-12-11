@@ -1641,11 +1641,13 @@ function renderReport(report) {
         <td>${esc(recipient.first_name || "—")}<br><span class="muted small">${esc(
           recipient.company_name || ""
         )}</span></td>
-        <td>${statusChip(recipient.status)}</td>
+        <td title="${esc(recipient.sequence_stop_reason || "")}">${statusChip(recipient.status)}</td>
         <td>${Number(recipient.followup_step || 0)}</td>
         <td class="muted small">${esc(fmtDate(recipient.next_followup_at))}</td>
         <td><select data-recipient="${esc(recipient.id)}" aria-label="Update status">${options}</select></td>
-        <td class="muted small">${esc(recipient.error || "—")}</td>
+        <td class="muted small">${esc(
+          recipient.error || recipient.sequence_stop_reason || "—"
+        )}</td>
         <td class="muted small">${esc(fmtDate(recipient.updated_at))}</td>
       </tr>`;
     })
@@ -1663,6 +1665,7 @@ function renderReport(report) {
     <div class="report-summary">
       ${reportTile("Total", counts.total ?? 0)}
       ${reportTile("Sent", counts.sent ?? 0)}
+      ${reportTile("Pending follow-up", counts.pending_followup ?? counts.awaiting_followup ?? 0)}
       ${reportTile("Queued", (counts.queued ?? 0) + (counts.scheduled ?? 0))}
       ${reportTile("Bounced", counts.bounced ?? 0)}
       ${reportTile("Inboxed", counts.inboxed ?? 0)}

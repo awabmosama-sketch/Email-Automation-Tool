@@ -161,6 +161,7 @@ def _recipient_defaults(recipient: dict[str, Any]) -> dict[str, Any]:
     recipient["followup_step"] = max(0, step)
     recipient.setdefault("next_followup_at", None)
     recipient["sequence_complete"] = bool(recipient.get("sequence_complete"))
+    recipient.setdefault("sequence_stop_reason", "")
     return recipient
 
 
@@ -674,6 +675,7 @@ def _campaign_counts(state: dict[str, Any], campaign: dict[str, Any]) -> dict[st
         if recipient.get("campaign_id") == campaign.get("id")
     )
     sent = sum(counts[status] for status in SENT_STATUSES)
+    pending_followup = counts["awaiting_followup"]
     total = sum(counts.values())
     return {
         "total": total,
@@ -681,9 +683,14 @@ def _campaign_counts(state: dict[str, Any], campaign: dict[str, Any]) -> dict[st
         "scheduled": counts["scheduled"],
         "sending": counts["sending"],
         "stale": counts["stale"],
+        # "sent" is the successful-send total; awaiting_followup rows already
+        # had their initial send. "fully_sent" excludes those still pending a
+        # follow-up, and "pending_followup" surfaces them as their own number.
         "sent": sent,
+        "fully_sent": sent - pending_followup,
         "delivered": counts["sent"],
-        "awaiting_followup": counts["awaiting_followup"],
+        "awaiting_followup": pending_followup,
+        "pending_followup": pending_followup,
         "inboxed": counts["inboxed"],
         "spam_alert": counts["spam_alert"],
         "bounced": counts["bounced"],
@@ -799,12 +806,12 @@ def _unsubscribe_base(campaign: dict[str, Any]) -> str:
     return (campaign.get("unsubscribe_base_url") or config.APP_BASE_URL or "").rstrip("/")
 
 
-def _reply_subject(subject: str) -> str:
+def followup_subject(original: str) -> str:
     """Prefixes exactly one "Re:" so every follow-up stays in one thread."""
-    clean = (subject or "").strip()
-    if clean.lower().startswith("re:"):
-        return clean
-    return f"Re: {clean}" if clean else "Re:"
+    original = (original or "").strip()
+    if original.lower().startswith("re:"):
+        return original
+    return f"Re: {original}" if original else "Re:"
 
 
 # ---------------------------------------------------------------------------
@@ -936,13 +943,16 @@ def claim_due(per_campaign: int = 1) -> list[dict[str, Any]]:
                     reason = "reply detected" if replied else f"status {status_now}"
                     recipient["sequence_complete"] = True
                     recipient["next_followup_at"] = None
+                    recipient["sequence_stop_reason"] = (
+                        f"Follow-up sequence stopped: {reason}."
+                    )
                     recipient["updated_at"] = _iso(now)
                     _add_event(
                         state,
                         campaign,
                         recipient,
                         "followup_suppressed",
-                        f"Follow-up sequence stopped: {reason}.",
+                        recipient["sequence_stop_reason"],
                         now,
                     )
                     logger.info(
@@ -1020,13 +1030,16 @@ def claim_due(per_campaign: int = 1) -> list[dict[str, Any]]:
                     if not claim_template:
                         recipient["sequence_complete"] = True
                         recipient["next_followup_at"] = None
+                        recipient["sequence_stop_reason"] = (
+                            "Follow-up template no longer exists; sequence stopped."
+                        )
                         recipient["updated_at"] = _iso(now)
                         _add_event(
                             state,
                             campaign,
                             recipient,
                             "followup_suppressed",
-                            "Follow-up template no longer exists; sequence stopped.",
+                            recipient["sequence_stop_reason"],
                             now,
                         )
                         continue
@@ -1050,7 +1063,7 @@ def claim_due(per_campaign: int = 1) -> list[dict[str, Any]]:
                             brand,
                             sender,
                         )
-                    claim_subject = _reply_subject(original_subject)
+                    claim_subject = followup_subject(original_subject)
                     in_reply_to = previous_message_id
                     references_header = " ".join(references)
                 else:
@@ -1064,6 +1077,7 @@ def claim_due(per_campaign: int = 1) -> list[dict[str, Any]]:
                     )
                     recipient["sequence_complete"] = False
                     recipient["next_followup_at"] = None
+                    recipient["sequence_stop_reason"] = ""
                     claim_subject = ""
                     in_reply_to = ""
                     references_header = ""
@@ -1167,6 +1181,11 @@ def finish_send(
             # A bounce/failure on step k cancels every later step.
             recipient["sequence_complete"] = True
             recipient["next_followup_at"] = None
+            if _followup_steps(campaign):
+                reason = (error or "").strip() or f"status {status}"
+                recipient["sequence_stop_reason"] = (
+                    f"Follow-up sequence stopped: {reason}."
+                )
 
         campaign["last_activity_at"] = _iso(now)
         _add_event(state, campaign, recipient, status, error or subject, now)
@@ -1417,9 +1436,12 @@ def requeue(campaign_id: str, statuses: set[str] | None = None) -> dict[str, Any
                 recipient["attempts"] = 0
                 recipient["message_id"] = ""
                 recipient["thread_references"] = []
+                # Requeuing is a fresh attempt, so it restarts the whole
+                # follow-up sequence rather than resuming at the failed step.
                 recipient["followup_step"] = 0
                 recipient["next_followup_at"] = None
                 recipient["sequence_complete"] = False
+                recipient["sequence_stop_reason"] = ""
                 recipient["updated_at"] = _iso(now)
                 moved += 1
         _schedule_first(campaign, state, now)
@@ -2213,10 +2235,14 @@ def mark_recipient(recipient_id: str, status: str) -> dict[str, Any]:
         recipient = _require(state["recipients"], recipient_id, "Recipient")
         recipient["status"] = status
         recipient["updated_at"] = _iso(now)
+        campaign = _find(state["campaigns"], recipient.get("campaign_id", ""))
         if status in FOLLOWUP_SUPPRESSING_STATUSES:
             recipient["sequence_complete"] = True
             recipient["next_followup_at"] = None
-        campaign = _find(state["campaigns"], recipient.get("campaign_id", ""))
+            if campaign and _followup_steps(campaign):
+                recipient["sequence_stop_reason"] = (
+                    f"Follow-up sequence stopped: status {status} from reporting."
+                )
         _add_event(
             state,
             campaign,
@@ -2255,10 +2281,14 @@ def mark_by_email(
         recipient = matches[0]
         recipient["status"] = status
         recipient["updated_at"] = _iso(now)
+        campaign = _find(state["campaigns"], recipient.get("campaign_id", ""))
         if status in FOLLOWUP_SUPPRESSING_STATUSES:
             recipient["sequence_complete"] = True
             recipient["next_followup_at"] = None
-        campaign = _find(state["campaigns"], recipient.get("campaign_id", ""))
+            if campaign and _followup_steps(campaign):
+                recipient["sequence_stop_reason"] = (
+                    f"Follow-up sequence stopped: provider reported {status}."
+                )
         _add_event(
             state,
             campaign,
