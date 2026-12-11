@@ -18,7 +18,7 @@ from email.header import decode_header, make_header
 from email.utils import parseaddr, parsedate_to_datetime
 from typing import Any
 
-from . import outreach
+from . import outreach, pitch_ledger
 
 logger = logging.getLogger("email-automation.reply-tracker")
 
@@ -379,6 +379,11 @@ def _apply_message(
         campaign = outreach._find(
             state["campaigns"], recipient.get("campaign_id", "")
         )
+        # Keep the global ledger current: future campaigns that reach this
+        # address see that it already bounced instead of pitching it again.
+        pitch_ledger.mark_status(
+            recipient.get("email", ""), "bounced", state=state
+        )
         outreach._add_event(
             state, campaign, recipient, "bounced", f"Bounced: {reason}", now
         )
@@ -416,6 +421,7 @@ def _apply_message(
     recipient["sequence_complete"] = True
     recipient["next_followup_at"] = None
     recipient["sequence_stop_reason"] = "Follow-up sequence stopped: reply detected."
+    pitch_ledger.mark_status(recipient.get("email", ""), "replied", state=state)
     outreach._add_event(
         state,
         campaign,

@@ -26,7 +26,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
-from . import config, credential_crypto, database, suppressions, warmup
+from . import config, credential_crypto, database, pitch_ledger, suppressions, warmup
 from .sender import send_account_email, wrap_in_html
 from .sheets import TARGET_FIELDS
 from .unsubscribe import build_unsubscribe_url
@@ -63,6 +63,9 @@ TERMINAL_STATUSES = (SENT_STATUSES - {"awaiting_followup"}) | {
     "failed",
     "bounced",
     "skipped",
+    # Never sent: another campaign already pitched this address. It is neither
+    # a success nor a failure, and it is terminal for the campaign.
+    "deduped",
 }
 # A retry re-sends the message, so it is only allowed for rows known not to have
 # been delivered. "stale" and "sending" may already be in the recipient's inbox.
@@ -71,6 +74,7 @@ RETRYABLE_STATUSES = {"failed", "bounced"}
 # SENT_STATUSES/TERMINAL_STATUSES: the initial send already happened and the
 # campaign may still have other recipients in flight.
 REPLIED_STATUS = "replied"
+DEDUPED_STATUS = "deduped"
 CAMPAIGN_DONE_STATUSES = TERMINAL_STATUSES | {REPLIED_STATUS}
 # IMAP defaults used when a sender leaves imap_host/imap_port/imap_security
 # blank. Outlook is legacy and deliberately has no entry.
@@ -221,6 +225,10 @@ def _recipient_defaults(recipient: dict[str, Any]) -> dict[str, Any]:
     recipient.setdefault("reply_snippet", None)
     recipient.setdefault("reply_kind", None)
     recipient.setdefault("bounce_reason", "")
+    recipient.setdefault("deduped_by_campaign", None)
+    recipient.setdefault("deduped_by_campaign_name", "")
+    recipient.setdefault("deduped_by_status", "sent")
+    recipient.setdefault("deduped_at", None)
     return recipient
 
 
@@ -274,6 +282,9 @@ def _normalise(state: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(state.get(key), list):
             state[key] = copy.deepcopy(default)
     _sending_limits(state)
+    # The pitched-email ledger rides along in the same document in file mode.
+    if not isinstance(state.get(pitch_ledger.LEDGER_KEY), dict):
+        state[pitch_ledger.LEDGER_KEY] = {}
     for campaign in state["campaigns"]:
         _campaign_defaults(campaign)
     for recipient in state["recipients"]:
@@ -770,6 +781,9 @@ def _campaign_counts(state: dict[str, Any], campaign: dict[str, Any]) -> dict[st
         "bounced": counts["bounced"],
         "failed": counts["failed"],
         "skipped": counts["skipped"],
+        # Deduplicated rows were never sent and never failed; they get their own
+        # bucket so the report tile and the failed count stay honest.
+        "deduped": counts[DEDUPED_STATUS],
         "remaining": counts["queued"] + counts["scheduled"],
     }
 
@@ -907,6 +921,51 @@ def _assert_queue_backend() -> None:
         "concurrent workers or cron ticks would double-send the same recipient. "
         "Set DATABASE_URL to a shared PostgreSQL database, or run with "
         "APP_ENV=development for a single local process."
+    )
+
+
+def _mark_deduped(
+    state: dict[str, Any],
+    campaign: dict[str, Any],
+    recipient: dict[str, Any],
+    existing: dict[str, Any],
+    now: datetime,
+) -> None:
+    """Terminally skips a recipient another campaign already pitched.
+
+    The row is never sent, never consumes a cap, and is not counted as failed.
+    ``deduped_by_campaign`` keeps the winner's identity for the report tooltip.
+    """
+    pitched_at = str(existing.get("sent_at") or "")
+    # A same-tick reservation has no sent_at yet; the dedup date is still today.
+    pitched_date = pitched_at[:10] if len(pitched_at) >= 10 else _iso(now)[:10]
+    winner_name = (
+        str(existing.get("campaign_name") or "")
+        or str(existing.get("campaign_id") or "")
+        or "another campaign"
+    )
+    recipient["status"] = DEDUPED_STATUS
+    recipient["deduped_by_campaign"] = existing.get("campaign_id") or ""
+    recipient["deduped_by_campaign_name"] = winner_name
+    recipient["deduped_by_status"] = existing.get("status") or "sent"
+    recipient["deduped_at"] = _iso(now)
+    recipient["scheduled_at"] = ""
+    recipient["sequence_complete"] = True
+    recipient["next_followup_at"] = None
+    recipient["updated_at"] = _iso(now)
+    _add_event(
+        state,
+        campaign,
+        recipient,
+        DEDUPED_STATUS,
+        f"Deduplicated: already pitched in {winner_name} on {pitched_date}",
+        now,
+    )
+    logger.info(
+        "Deduplicated %s in campaign %s: already pitched by %s",
+        recipient.get("email", "?"),
+        campaign.get("id", "?"),
+        existing.get("campaign_id", "?"),
     )
 
 
@@ -1089,8 +1148,13 @@ def claim_due(per_campaign: int = 1) -> list[dict[str, Any]]:
             if not candidates:
                 continue
 
-            for _ in range(per_campaign):
-                if not candidates or len(claims) >= remaining:
+            # A deduplicated recipient never sends, so it must not consume the
+            # campaign's send slot: the next candidate gets its turn instead.
+            claimed_here = 0
+            guard = 0
+            while candidates and len(claims) < remaining and claimed_here < per_campaign:
+                guard += 1
+                if guard > len(candidates) + per_campaign:
                     break
                 _, recipient, is_followup = candidates.pop(0)
                 if is_followup:
@@ -1156,6 +1220,44 @@ def claim_due(per_campaign: int = 1) -> list[dict[str, Any]]:
                     in_reply_to = ""
                     references_header = ""
 
+                # Cross-campaign dedup applies only to the initial email. A
+                # follow-up belongs to the campaign that won the address, so the
+                # ledger is never consulted for step > 0.
+                if not is_followup and int(recipient.get("followup_step") or 0) == 0:
+                    normalized = pitch_ledger.normalize_email(recipient.get("email"))
+                    existing_pitch = (
+                        pitch_ledger.find_pitch(normalized, state=state)
+                        if normalized
+                        else None
+                    )
+                    if (
+                        existing_pitch
+                        and existing_pitch.get("campaign_id") != campaign.get("id")
+                    ):
+                        _mark_deduped(state, campaign, recipient, existing_pitch, now)
+                        continue
+                    if not existing_pitch and normalized:
+                        # Reserve before the message leaves: the INSERT/state
+                        # write is the atomic gate, so two campaigns cannot
+                        # both claim this address.
+                        won, existing_pitch = pitch_ledger.reserve_pitch(
+                            normalized,
+                            campaign.get("id", ""),
+                            campaign.get("name", ""),
+                            recipient.get("id", ""),
+                            new_message_id,
+                            state=state,
+                        )
+                        if (
+                            not won
+                            and existing_pitch
+                            and existing_pitch.get("campaign_id") != campaign.get("id")
+                        ):
+                            _mark_deduped(
+                                state, campaign, recipient, existing_pitch, now
+                            )
+                            continue
+
                 recipient["status"] = "sending"
                 recipient["sender_id"] = sender.get("id", "")
                 recipient["claimed_at"] = _iso(now)
@@ -1177,6 +1279,7 @@ def claim_due(per_campaign: int = 1) -> list[dict[str, Any]]:
                         "followup_step": recipient["followup_step"],
                     }
                 )
+                claimed_here += 1
         return claims
 
     return _mutate(mutator)
@@ -1260,6 +1363,27 @@ def finish_send(
                 recipient["sequence_stop_reason"] = (
                     f"Follow-up sequence stopped: {reason}."
                 )
+
+        # Cross-campaign ledger: confirm the initial send, carry a bounce
+        # forward for future campaigns, and release a failed reservation so
+        # another campaign can still pitch the address.
+        initial_send = int(recipient.get("followup_step") or 0) == 0
+        ledger_email = recipient.get("email", "")
+        if status in SENT_STATUSES and initial_send:
+            pitch_ledger.record_pitch(
+                ledger_email,
+                campaign_id,
+                campaign.get("name", ""),
+                recipient_id,
+                recipient.get("sent_at"),
+                message_id=str(recipient.get("message_id") or ""),
+                status="sent",
+                state=state,
+            )
+        elif status == "bounced":
+            pitch_ledger.mark_status(ledger_email, "bounced", state=state)
+        elif status == "failed" and initial_send:
+            pitch_ledger.release_pitch(ledger_email, campaign_id, state=state)
 
         campaign["last_activity_at"] = _iso(now)
         _add_event(state, campaign, recipient, status, error or subject, now)
@@ -2312,6 +2436,7 @@ def overview() -> dict[str, Any]:
             "bounced": counts["bounced"],
             "failed": counts["failed"],
             "skipped": counts["skipped"],
+            "deduped": counts[DEDUPED_STATUS],
             "inboxed": counts["inboxed"],
             "spam_alert": counts["spam_alert"],
             "bounce_rate": round(counts["bounced"] / attempted * 100, 1) if attempted else 0.0,
@@ -2355,6 +2480,8 @@ def mark_recipient(recipient_id: str, status: str) -> dict[str, Any]:
                 recipient["sequence_stop_reason"] = (
                     f"Follow-up sequence stopped: status {status} from reporting."
                 )
+        if status in {REPLIED_STATUS, "bounced"}:
+            pitch_ledger.mark_status(recipient.get("email", ""), status, state=state)
         _add_event(
             state,
             campaign,
