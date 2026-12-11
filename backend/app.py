@@ -25,6 +25,7 @@ from . import config
 from . import database
 from . import documents as document_store
 from . import outreach
+from . import reply_tracker
 from . import warmup
 from .credential_crypto import CredentialDecryptError
 from . import sheets
@@ -426,6 +427,11 @@ class SenderRequest(BaseModel):
     daily_limit: int | None = Field(default=None, ge=0, le=10000)
     warmup_started_at: str | None = Field(default=None, max_length=40)
     warmup_disabled: bool = False
+    imap_host: str = Field(default="", max_length=255)
+    imap_port: int | None = Field(default=None, ge=0, le=65535)
+    imap_security: str = Field(default="", max_length=20)
+    imap_username: str = Field(default="", max_length=320)
+    imap_enabled: bool = False
 
 
 class SenderTestRequest(BaseModel):
@@ -1680,6 +1686,14 @@ def list_senders() -> dict[str, Any]:
     return {"senders": _sender_list()}
 
 
+@app.get("/api/senders/{sender_id}")
+def get_sender(sender_id: str) -> dict[str, Any]:
+    for sender in _sender_list():
+        if sender.get("id") == sender_id:
+            return sender
+    raise HTTPException(status_code=404, detail="Sender not found.")
+
+
 @app.post("/api/senders", status_code=201)
 def add_sender(payload: SenderRequest, request: Request) -> dict[str, Any]:
     enforce_rate_limit(request, "outreach:sender-write", limit=20)
@@ -1729,6 +1743,15 @@ def test_sender(sender_id: str, payload: SenderTestRequest, request: Request) ->
         }
     ok, message = test_account(account)
     return {"ok": ok, "message": message}
+
+
+@app.post("/api/senders/{sender_id}/imap-test")
+def test_sender_imap(sender_id: str, request: Request) -> dict[str, Any]:
+    enforce_rate_limit(request, "outreach:sender-test", limit=20)
+    account = outreach.get_sender_account(sender_id)
+    result = reply_tracker.test_sender_imap(account)
+    result["sender_id"] = sender_id
+    return result
 
 
 @app.get("/api/senders/{sender_id}/deliverability")

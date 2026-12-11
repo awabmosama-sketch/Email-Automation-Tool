@@ -48,7 +48,13 @@ UNCONFIRMED_CLAIM_MINUTES = 180
 MAX_FOLLOWUP_STEPS = 5
 MIN_FOLLOWUP_DELAY_DAYS = 1
 MAX_FOLLOWUP_DELAY_DAYS = 60
-FOLLOWUP_SUPPRESSING_STATUSES = {"bounced", "failed", "unsubscribed", "skipped"}
+FOLLOWUP_SUPPRESSING_STATUSES = {
+    "bounced",
+    "failed",
+    "unsubscribed",
+    "skipped",
+    "replied",
+}
 # "awaiting_followup" still counts as a successful send (it has a sent_at and
 # counts against every cap), but it is deliberately not terminal: the campaign
 # is not finished while a follow-up is still pending.
@@ -61,6 +67,20 @@ TERMINAL_STATUSES = (SENT_STATUSES - {"awaiting_followup"}) | {
 # A retry re-sends the message, so it is only allowed for rows known not to have
 # been delivered. "stale" and "sending" may already be in the recipient's inbox.
 RETRYABLE_STATUSES = {"failed", "bounced"}
+# A reply is terminal for the follow-up sequence, but it is not part of
+# SENT_STATUSES/TERMINAL_STATUSES: the initial send already happened and the
+# campaign may still have other recipients in flight.
+REPLIED_STATUS = "replied"
+CAMPAIGN_DONE_STATUSES = TERMINAL_STATUSES | {REPLIED_STATUS}
+# IMAP defaults used when a sender leaves imap_host/imap_port/imap_security
+# blank. Outlook is legacy and deliberately has no entry.
+IMAP_PROVIDER_DEFAULTS = {
+    "gmail": ("imap.gmail.com", 993, "ssl"),
+    "zoho": ("imap.zoho.com", 993, "ssl"),
+    "smtp": ("", 0, "ssl"),
+}
+MAX_IMAP_PROCESSED_IDS = 1000
+MAX_IMAP_MESSAGES_PER_POLL = 100
 
 DEFAULT_MAPPING = {
     "first_name": "First Name",
@@ -136,8 +156,40 @@ def _new_id(prefix: str) -> str:
 
 
 def has_replied(recipient: dict) -> bool:
-    """Phase 2 will replace this with IMAP-based detection."""
-    return False
+    """True once IMAP detection (or a manual status update) recorded a human reply.
+
+    Auto-replies deliberately do not set replied_at, so an out-of-office message
+    never stops the sequence.
+    """
+    return recipient.get("status") == REPLIED_STATUS or bool(recipient.get("replied_at"))
+
+
+def imap_config(sender: dict[str, Any]) -> dict[str, Any]:
+    """Resolves the effective IMAP endpoint, applying provider defaults."""
+    provider = str(sender.get("provider") or "smtp").strip().lower()
+    default_host, default_port, default_security = IMAP_PROVIDER_DEFAULTS.get(
+        provider, IMAP_PROVIDER_DEFAULTS["smtp"]
+    )
+    host = str(sender.get("imap_host") or "").strip() or default_host
+    try:
+        configured_port = int(sender.get("imap_port") or 0)
+    except (TypeError, ValueError):
+        configured_port = 0
+    port = configured_port or default_port
+    security = str(sender.get("imap_security") or "").strip().lower()
+    if security not in {"ssl", "starttls", "none"}:
+        security = default_security
+    username = (
+        str(sender.get("imap_username") or "").strip()
+        or str(sender.get("username") or sender.get("email") or "").strip()
+    )
+    return {
+        "host": host,
+        "port": port,
+        "security": security,
+        "username": username,
+        "password": str(sender.get("password") or ""),
+    }
 
 
 def _message_id_for(sender: dict[str, Any]) -> str:
@@ -162,6 +214,11 @@ def _recipient_defaults(recipient: dict[str, Any]) -> dict[str, Any]:
     recipient.setdefault("next_followup_at", None)
     recipient["sequence_complete"] = bool(recipient.get("sequence_complete"))
     recipient.setdefault("sequence_stop_reason", "")
+    recipient.setdefault("replied_at", None)
+    recipient.setdefault("reply_message_id", None)
+    recipient.setdefault("reply_snippet", None)
+    recipient.setdefault("reply_kind", None)
+    recipient.setdefault("bounce_reason", "")
     return recipient
 
 
@@ -635,6 +692,18 @@ def public_sender(sender: dict[str, Any]) -> dict[str, Any]:
     # writing them back, so a pre-migration sender keeps full volume.
     view.setdefault("warmup_started_at", None)
     view.setdefault("warmup_disabled", False)
+    # Older JSON rows predate IMAP tracking; expose the defaults without
+    # writing them back so the sender editor and health line render cleanly.
+    view.setdefault("imap_host", "")
+    view.setdefault("imap_port", 0)
+    view.setdefault("imap_security", "")
+    view.setdefault("imap_username", "")
+    view.setdefault("imap_enabled", False)
+    view.setdefault("last_imap_checked_at", None)
+    view.setdefault("last_imap_error", None)
+    view.setdefault("last_imap_error_kind", None)
+    view.setdefault("last_imap_uid", None)
+    view.setdefault("imap_processed_ids", [])
     # Keep the curve in one place: clients render these values instead of
     # re-deriving the cap, so the API and the queue can never disagree.
     view["warmup_active"] = warmup.warmup_active(sender)
@@ -676,6 +745,7 @@ def _campaign_counts(state: dict[str, Any], campaign: dict[str, Any]) -> dict[st
     )
     sent = sum(counts[status] for status in SENT_STATUSES)
     pending_followup = counts["awaiting_followup"]
+    replied = counts[REPLIED_STATUS]
     total = sum(counts.values())
     return {
         "total": total,
@@ -685,12 +755,14 @@ def _campaign_counts(state: dict[str, Any], campaign: dict[str, Any]) -> dict[st
         "stale": counts["stale"],
         # "sent" is the successful-send total; awaiting_followup rows already
         # had their initial send. "fully_sent" excludes those still pending a
-        # follow-up, and "pending_followup" surfaces them as their own number.
+        # follow-up and adds replied rows back in (they also received the
+        # initial email), so the reply rate cannot exceed 100%.
         "sent": sent,
-        "fully_sent": sent - pending_followup,
+        "fully_sent": sent - pending_followup + replied,
         "delivered": counts["sent"],
         "awaiting_followup": pending_followup,
         "pending_followup": pending_followup,
+        "replied": replied,
         "inboxed": counts["inboxed"],
         "spam_alert": counts["spam_alert"],
         "bounced": counts["bounced"],
@@ -997,7 +1069,7 @@ def claim_due(per_campaign: int = 1) -> list[dict[str, Any]]:
                     )
                     if not queued:
                         if campaign.get("auto_complete") and recipients and all(
-                            recipient.get("status") in TERMINAL_STATUSES
+                            recipient.get("status") in CAMPAIGN_DONE_STATUSES
                             for recipient in recipients
                         ):
                             campaign["status"] = "completed"
@@ -1208,7 +1280,7 @@ def finish_send(
             elif (
                 campaign.get("auto_complete")
                 and recipients
-                and all(item.get("status") in TERMINAL_STATUSES for item in recipients)
+                and all(item.get("status") in CAMPAIGN_DONE_STATUSES for item in recipients)
             ):
                 campaign["status"] = "completed"
                 campaign["completed_at"] = _iso(now)
@@ -1699,6 +1771,28 @@ def _clean_sender(payload: dict[str, Any], existing: dict[str, Any] | None = Non
         warmup_started_at = _warmup_timestamp(payload.get("warmup_started_at"))
     else:
         warmup_started_at = existing.get("warmup_started_at")
+    # IMAP settings are user-editable; the last-check status fields are
+    # server-managed and preserved across edits so saving the sender form never
+    # hides the Zoho plan error.
+    imap_host = str(payload.get("imap_host", existing.get("imap_host", "")) or "").strip()[:255]
+    try:
+        imap_port = int(payload.get("imap_port", existing.get("imap_port", 0)) or 0)
+    except (TypeError, ValueError):
+        imap_port = 0
+    imap_security = str(
+        payload.get("imap_security", existing.get("imap_security", "")) or ""
+    ).strip().lower()
+    if imap_security not in {"ssl", "starttls", "none"}:
+        imap_security = ""
+    imap_username = str(
+        payload.get("imap_username", existing.get("imap_username", "")) or ""
+    ).strip()[:320]
+    imap_enabled = _bool(
+        payload.get("imap_enabled", existing.get("imap_enabled", False))
+    )
+    processed_ids = existing.get("imap_processed_ids")
+    if not isinstance(processed_ids, list):
+        processed_ids = []
     return {
         "email": email,
         "name": name,
@@ -1719,6 +1813,18 @@ def _clean_sender(payload: dict[str, Any], existing: dict[str, Any] | None = Non
         "timezone": str(payload.get("timezone", existing.get("timezone", "UTC")) or "UTC"),
         "hourly_limit": _int(payload.get("hourly_limit", existing.get("hourly_limit", 0)), 0, 0, 100),
         "daily_limit": _int(payload.get("daily_limit", existing.get("daily_limit", 0)), 0, 0, 1000),
+        "imap_host": imap_host,
+        "imap_port": max(0, min(65535, imap_port)),
+        "imap_security": imap_security,
+        "imap_username": imap_username,
+        "imap_enabled": imap_enabled,
+        "last_imap_checked_at": existing.get("last_imap_checked_at"),
+        "last_imap_error": existing.get("last_imap_error"),
+        "last_imap_error_kind": existing.get("last_imap_error_kind"),
+        "last_imap_uid": existing.get("last_imap_uid"),
+        "imap_processed_ids": [str(item) for item in processed_ids][
+            -MAX_IMAP_PROCESSED_IDS:
+        ],
     }
 
 
@@ -2200,6 +2306,7 @@ def overview() -> dict[str, Any]:
             "stale": counts["stale"],
             "sent": sum(counts[status] for status in SENT_STATUSES),
             "sent_today": sent_today,
+            "replied": counts[REPLIED_STATUS],
             "bounced": counts["bounced"],
             "failed": counts["failed"],
             "skipped": counts["skipped"],
@@ -2226,7 +2333,7 @@ def overview() -> dict[str, Any]:
 
 def mark_recipient(recipient_id: str, status: str) -> dict[str, Any]:
     """Records inbox/spam feedback coming from a webhook or manual review."""
-    allowed = {"inboxed", "spam_alert", "bounced", "sent", "failed"}
+    allowed = {"inboxed", "spam_alert", "bounced", "sent", "failed", REPLIED_STATUS}
     if status not in allowed:
         raise OutreachError("Unsupported status update.")
     now = _now()
@@ -2236,6 +2343,9 @@ def mark_recipient(recipient_id: str, status: str) -> dict[str, Any]:
         recipient["status"] = status
         recipient["updated_at"] = _iso(now)
         campaign = _find(state["campaigns"], recipient.get("campaign_id", ""))
+        if status == REPLIED_STATUS and not recipient.get("replied_at"):
+            recipient["replied_at"] = _iso(now)
+            recipient["reply_kind"] = "human"
         if status in FOLLOWUP_SUPPRESSING_STATUSES:
             recipient["sequence_complete"] = True
             recipient["next_followup_at"] = None
@@ -2260,7 +2370,15 @@ def mark_by_email(
     email: str, status: str, campaign_id: str = ""
 ) -> dict[str, Any]:
     """Applies provider feedback (inbox/spam/bounce) by recipient address."""
-    allowed = {"inboxed", "spam_alert", "bounced", "sent", "failed", "skipped"}
+    allowed = {
+        "inboxed",
+        "spam_alert",
+        "bounced",
+        "sent",
+        "failed",
+        "skipped",
+        REPLIED_STATUS,
+    }
     if status not in allowed:
         raise OutreachError("Unsupported status update.")
     target = (email or "").strip().lower()
