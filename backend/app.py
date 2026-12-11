@@ -14,7 +14,16 @@ from typing import Any, Literal
 from urllib.parse import quote
 from uuid import uuid4
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import (
+    BackgroundTasks,
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+)
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -491,6 +500,10 @@ class CampaignRequest(BaseModel):
 class SendingLimitsRequest(BaseModel):
     hourly_limit: int | None = Field(default=None, ge=1, le=100)
     daily_limit: int | None = Field(default=None, ge=1, le=500)
+
+
+class ServerlessSettingsRequest(BaseModel):
+    serverless_catchup_enabled: bool | None = None
 
 
 class SheetPreviewRequest(BaseModel):
@@ -1685,6 +1698,21 @@ def update_sending_limits(
     return outreach.update_limits(payload.model_dump(exclude_unset=True))
 
 
+@app.get("/api/settings/serverless")
+def get_serverless_settings() -> dict[str, Any]:
+    return outreach.serverless_settings()
+
+
+@app.put("/api/settings/serverless")
+def update_serverless_settings(
+    payload: ServerlessSettingsRequest, request: Request
+) -> dict[str, Any]:
+    enforce_rate_limit(request, "outreach:serverless-settings", limit=30)
+    return outreach.update_serverless_settings(
+        payload.model_dump(exclude_unset=True)
+    )
+
+
 @app.get("/api/senders")
 def list_senders() -> dict[str, Any]:
     return {"senders": _sender_list()}
@@ -1938,6 +1966,22 @@ def preview_sheet(payload: SheetPreviewRequest, request: Request) -> dict[str, A
         tab=payload.tab,
         mapping=payload.mapping or None,
     )
+
+
+@app.post("/api/queue/wake")
+def queue_wake(background: BackgroundTasks) -> dict[str, Any]:
+    """Processes overdue sends when a sleeping serverless app wakes.
+
+    The dashboard calls this on every page load. A background task keeps
+    the response immediate; ``request_wake`` enforces the feature toggle
+    and the 60-second floor so reloads do not stampede the queue.
+    """
+    decision = outreach.request_wake()
+    if decision.get("dispatch"):
+        background.add_task(
+            outreach.process_queue, max_sends=outreach.WAKE_MAX_SENDS
+        )
+    return {"ok": True, **decision}
 
 
 @app.get("/api/queue/tick")

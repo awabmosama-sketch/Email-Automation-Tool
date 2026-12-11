@@ -180,6 +180,52 @@ async function withBusy(button, label, task) {
   }
 }
 
+/* Serverless wake-up catch-up: Vercel sleeps, so opening the console wakes it. */
+
+function timeAgo(value) {
+  const then = Date.parse(value || "");
+  if (!then) return "never";
+  const seconds = Math.max(0, Math.round((Date.now() - then) / 1000));
+  if (seconds < 60) return "just now";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} hr ago`;
+  const days = Math.floor(hours / 24);
+  return `${days} day${days === 1 ? "" : "s"} ago`;
+}
+
+function renderCatchupStatus(settings = {}) {
+  const toggle = $("catchup-enabled");
+  if (toggle && settings.serverless_catchup_enabled != null) {
+    toggle.checked = Boolean(settings.serverless_catchup_enabled);
+  }
+  const status = $("catchup-status");
+  if (!status) return;
+  const tick = settings.last_catchup_tick || "";
+  status.textContent = `Last catch-up: ${timeAgo(tick)}`;
+  status.title = tick
+    ? new Date(tick).toLocaleString()
+    : "No catch-up has run yet.";
+}
+
+async function loadCatchupSettings() {
+  try {
+    renderCatchupStatus(await api("/api/settings/serverless"));
+  } catch (error) {
+    const status = $("catchup-status");
+    if (status) status.textContent = "Last catch-up: unavailable";
+  }
+}
+
+async function wakeServer() {
+  try {
+    renderCatchupStatus(await api("/api/queue/wake", { method: "POST" }));
+  } catch (error) {
+    /* A failed wake must never block the rest of the dashboard. */
+  }
+}
+
 function openModal(id) {
   $(id).classList.remove("hidden");
 }
@@ -2240,6 +2286,48 @@ if (limitsForm) {
   });
 }
 
+const catchupToggle = $("catchup-enabled");
+if (catchupToggle) {
+  catchupToggle.addEventListener("change", async () => {
+    const enabled = catchupToggle.checked;
+    catchupToggle.disabled = true;
+    try {
+      renderCatchupStatus(
+        await api("/api/settings/serverless", {
+          method: "PUT",
+          body: JSON.stringify({ serverless_catchup_enabled: enabled }),
+        })
+      );
+      notify(
+        enabled ? "Wake-up catch-up enabled." : "Wake-up catch-up disabled."
+      );
+    } catch (error) {
+      catchupToggle.checked = !enabled;
+      notify(error.message, "error");
+    } finally {
+      catchupToggle.disabled = false;
+    }
+  });
+}
+
+const forceCatchupButton = $("force-catchup-button");
+if (forceCatchupButton) {
+  forceCatchupButton.addEventListener("click", async (event) => {
+    await withBusy(event.currentTarget, "Waking…", async () => {
+      const result = await api("/api/queue/wake", { method: "POST" });
+      renderCatchupStatus(result);
+      notify(
+        !result.serverless_catchup_enabled
+          ? "Wake-up catch-up is disabled in Settings."
+          : result.dispatch
+            ? "Catch-up ran. Overdue emails were processed."
+            : "A catch-up already ran in the last minute."
+      );
+      await refreshAll();
+    });
+  });
+}
+
 async function initAuth() {
   try {
     const me = await api("/api/auth/me");
@@ -2268,6 +2356,9 @@ initAuth().finally(async () => {
     loadContactsPage(0, { refreshTotal: true }),
     loadPreflight(),
   ]);
+  // Opening the console is the wake signal for a sleeping serverless app.
+  await loadCatchupSettings();
+  await wakeServer();
 });
 
 /* ------------------------------------------------------------------ */

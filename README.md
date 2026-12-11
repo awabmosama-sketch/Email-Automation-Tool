@@ -552,6 +552,32 @@ Hobby plans limit cron frequency; check your plan before tightening the schedule
 On a long-lived host instead, set `QUEUE_WORKER_ENABLED=true` and let the worker
 handle both queue ticks and IMAP polling.
 
+### Wake-up catch-up (serverless)
+
+Vercel spins a function down when no request arrives, so a send that fell due
+while the instance was asleep waits for the next cron invocation. On the free
+plan the shipped queue cron is daily, and scheduled crons can be delayed, so an
+overdue email could sit for a long time.
+
+`POST /api/queue/wake` closes that gap: the dashboard calls it on page load,
+so simply opening the console processes overdue recipients. The endpoint:
+
+- does nothing when **Settings → Serverless deployment → Enable wake-up
+  catch-up** is off;
+- records `last_catchup_tick` and dispatches at most one queue run per 60
+  seconds, so repeated reloads cannot claim the same rows;
+- processes the queue in a background task and returns immediately.
+
+The catch-up path relies on the normal queue math: any recipient
+whose `scheduled_at` is in the past is claimed as soon as the queue runs. Inside
+the campaign's sending window it sends immediately; outside the window it is
+rescheduled for the next window start (for a 09:00–18:00 campaign, a run at 8 PM
+moves the send to tomorrow 09:00) instead of going out early.
+
+The Settings card shows the last catch-up time and a **Force catch-up now**
+button for a manual run. Cron ticks still work and remain the right choice for
+continuous sending; the wake-up system just makes the UI a reliable trigger.
+
 ### Other hosts
 
 Any container or VPS works: install `requirements.txt`, set the environment, run
@@ -579,7 +605,8 @@ All routes are under `/` unless noted. Auth is a signed session cookie when
 | Templates | `GET/POST /api/templates`, `PUT/DELETE /api/templates/{id}` |
 | Campaigns | `GET/POST /api/campaigns`, `GET/PUT/DELETE /api/campaigns/{id}`, `POST …/start`, `…/pause`, `…/requeue`, `…/sync`, `GET …/recipients`, `POST …/recipients/{rid}/status` |
 | Sheets | `POST /api/sheets/preview` |
-| Queue | `GET/POST /api/queue/tick` |
+| Queue | `GET/POST /api/queue/tick`, `POST /api/queue/wake` |
+| Settings | `GET/PUT /api/settings/serverless`, `PUT /api/outreach/limits` |
 | Replies | `POST /api/replies/tick` |
 | Feedback | `POST /api/outreach/webhook` |
 

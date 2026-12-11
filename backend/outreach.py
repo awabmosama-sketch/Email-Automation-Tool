@@ -36,6 +36,10 @@ logger = logging.getLogger(__name__)
 
 STATE_KEY = "outreach"
 MAX_EVENTS = 500
+# The wake-up catch-up runs at most once per minute per document so a
+# burst of dashboard reloads cannot claim the queue several times.
+WAKE_MIN_INTERVAL_SECONDS = 60
+WAKE_MAX_SENDS = 5
 MAX_RECIPIENTS = 20000
 # Two-phase stale handling. A send that has not been recorded as finished is not
 # proof of failure: the SMTP handoff may have completed before the tick died.
@@ -282,6 +286,11 @@ def _normalise(state: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(state.get(key), list):
             state[key] = copy.deepcopy(default)
     _sending_limits(state)
+    state["serverless_catchup_enabled"] = _bool(
+        state.get("serverless_catchup_enabled"), True
+    )
+    tick = state.get("last_catchup_tick")
+    state["last_catchup_tick"] = str(tick) if tick else ""
     # The pitched-email ledger rides along in the same document in file mode.
     if not isinstance(state.get(pitch_ledger.LEDGER_KEY), dict):
         state[pitch_ledger.LEDGER_KEY] = {}
@@ -497,6 +506,94 @@ def update_limits(payload: dict[str, Any]) -> dict[str, Any]:
         return {"limits": dict(limits), "usage": _sending_usage(state)}
 
     return _mutate(mutator)
+
+
+def serverless_settings(state: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Returns the wake-up catch-up flag and the last tick timestamp."""
+    current = state if state is not None else load_state()
+    return {
+        "serverless_catchup_enabled": bool(
+            current.get("serverless_catchup_enabled", True)
+        ),
+        "last_catchup_tick": str(current.get("last_catchup_tick") or ""),
+    }
+
+
+def update_serverless_settings(payload: dict[str, Any]) -> dict[str, Any]:
+    """Persists the Settings toggle for the wake-up catch-up."""
+
+    def mutator(state: dict[str, Any]) -> dict[str, Any]:
+        if "serverless_catchup_enabled" in payload:
+            state["serverless_catchup_enabled"] = _bool(
+                payload.get("serverless_catchup_enabled"), True
+            )
+        return serverless_settings(state)
+
+    return _mutate(mutator)
+
+
+def request_wake() -> dict[str, Any]:
+    """Records a wake-up tick and decides whether the queue should run.
+
+    ``dispatch`` is true only when the feature is enabled and the last
+    tick is older than ``WAKE_MIN_INTERVAL_SECONDS``. The caller then
+    processes the queue in the background and returns immediately.
+    """
+    now = _now()
+
+    def mutator(state: dict[str, Any]) -> dict[str, Any]:
+        settings = serverless_settings(state)
+        if not settings["serverless_catchup_enabled"]:
+            return {**settings, "dispatch": False, "reason": "disabled"}
+        last = _parse_dt(settings["last_catchup_tick"])
+        if last and now - last < timedelta(seconds=WAKE_MIN_INTERVAL_SECONDS):
+            return {**settings, "dispatch": False, "reason": "throttled"}
+        state["last_catchup_tick"] = _iso(now)
+        return {
+            "serverless_catchup_enabled": True,
+            "last_catchup_tick": state["last_catchup_tick"],
+            "dispatch": True,
+            "reason": "ok",
+        }
+
+    return _mutate(mutator)
+
+
+def _reschedule_outside_window(
+    state: dict[str, Any], campaign: dict[str, Any], now: datetime
+) -> None:
+    """Moves overdue scheduled rows to the next open sending window.
+
+    A recipient whose ``scheduled_at`` is already in the past must not be
+    sent outside the window, and leaving the old timestamp in place would
+    make the report look permanently overdue.
+    """
+    start = _window_start(campaign, now)
+    campaign_id = campaign.get("id")
+    moved = 0
+    for recipient in state["recipients"]:
+        if recipient.get("campaign_id") != campaign_id:
+            continue
+        if recipient.get("status") != "scheduled":
+            continue
+        scheduled_at = _parse_dt(recipient.get("scheduled_at"))
+        if scheduled_at and scheduled_at > now:
+            continue
+        recipient["scheduled_at"] = _iso(start)
+        recipient["updated_at"] = _iso(now)
+        moved += 1
+    if moved:
+        local = start.astimezone(_timezone(campaign)).strftime(
+            "%Y-%m-%d %H:%M"
+        )
+        _add_event(
+            state,
+            campaign,
+            None,
+            "rescheduled",
+            f"{moved} overdue send(s) moved to the next window: {local}.",
+            now,
+        )
 
 
 def _repair_fabricated_gid(campaign: dict[str, Any]) -> None:
@@ -989,6 +1086,9 @@ def claim_due(per_campaign: int = 1) -> list[dict[str, Any]]:
             if campaign.get("status") != "running":
                 continue
             if not _within_working_hours(campaign, now):
+                # Overdue rows wait for the window instead of sending early;
+                # moving them forward also keeps the report's next-send honest.
+                _reschedule_outside_window(state, campaign, now)
                 continue
             sender = _find(state["senders"], campaign.get("sender_id", ""))
             template = _find(state["templates"], campaign.get("template_id", ""))

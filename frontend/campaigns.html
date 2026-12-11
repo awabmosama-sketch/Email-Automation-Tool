@@ -9,7 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="icon" type="image/svg+xml" href="/frontend/favicon.svg">
   <link rel="stylesheet" href="/frontend/styles.css?v=20261120-logo-static">
-  <link rel="stylesheet" href="/frontend/campaigns.css?v=20261211-sequence">
+  <link rel="stylesheet" href="/frontend/campaigns.css?v=20261211-catchup">
 </head>
 <body>
   <div class="page console-page">
@@ -238,6 +238,23 @@
             </div>
             <p id="limits-usage" class="muted small">Loading usage…</p>
           </form>
+        </div>
+        <div class="card settings-limits serverless-card">
+          <div class="limits-head">
+            <div>
+              <h3>Serverless deployment (Vercel)</h3>
+              <p class="muted small">Vercel puts the app to sleep. When enabled, opening this dashboard will automatically process any emails that were missed while the server was asleep, provided it is within the sending window.</p>
+            </div>
+            <span id="catchup-status" class="catchup-status muted small">Last catch-up: —</span>
+          </div>
+          <label class="catchup-toggle">
+            <input id="catchup-enabled" type="checkbox" checked>
+            <span>Enable wake-up catch-up</span>
+          </label>
+          <div class="catchup-actions">
+            <button type="button" id="force-catchup-button" class="btn btn-ghost btn-sm">Force catch-up now</button>
+            <span id="catchup-detail" class="muted small">Overdue sends are claimed as soon as the queue wakes.</span>
+          </div>
         </div>
         <div class="card settings-summary">
           <div id="settings-status" class="entity-meta">
@@ -847,6 +864,6 @@
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   <!-- Bump ?v= when campaigns.js changes; a build-time hash would remove this manual step. -->
-  <script src="/frontend/campaigns.js?v=20261211-sequence"></script>
+  <script src="/frontend/campaigns.js?v=20261211-catchup"></script>
 </body>
 </html>
