@@ -165,7 +165,8 @@
 .status-chip.bounced { color: var(--red); background: var(--red-soft); border-color: #f3c4bd; }
 .status-chip.sent,
 .status-chip.inboxed { color: var(--green); background: var(--green-soft); border-color: #c5e2d4; }
-.status-chip.spam_alert { color: var(--amber); background: var(--amber-soft); border-color: #f0dfae; }
+.status-chip.spam_alert,
+.status-chip.awaiting_followup { color: var(--amber); background: var(--amber-soft); border-color: #f0dfae; }
 .status-chip.scheduled,
 .status-chip.queued,
 .status-chip.sending { color: #2d5f8a; background: #eef5fb; border-color: #cddfef; }
@@ -191,6 +192,24 @@
 .check { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--ink); }
 .check input { width: auto; }
 .optional { color: var(--muted); font-weight: 400; }
+
+.followup-block {
+  display: grid;
+  gap: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  padding: 12px 14px;
+}
+.followup-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.followup-head h4,
+.followup-head h5 { margin: 0 0 2px; font-size: 13px; }
+.followup-head p { margin: 0; }
+.followup-list { display: grid; gap: 8px; }
+.followup-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.followup-row .followup-days { width: 70px; }
+.followup-row .followup-template { flex: 1 1 180px; min-width: 140px; }
+
 label > select,
 label > input,
 label > textarea { width: 100%; }
@@ -309,6 +328,27 @@ label > textarea { width: 100%; }
 .chip:hover { background: var(--green-soft); border-color: #bfdccd; }
 
 /* ---------- Report ---------- */
+.report-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 22px;
+  border-bottom: 1px solid var(--line);
+}
+.report-tab {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  padding: 10px 12px;
+  font: 500 11px var(--mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  cursor: pointer;
+}
+.report-tab:hover { color: var(--ink); }
+.report-tab.active { color: var(--ink); border-bottom-color: var(--green); }
+#report-settings { display: grid; gap: 12px; align-content: start; }
+
 .report-summary {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

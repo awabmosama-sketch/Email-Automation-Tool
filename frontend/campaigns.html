@@ -9,7 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="icon" type="image/svg+xml" href="/frontend/favicon.svg">
   <link rel="stylesheet" href="/frontend/styles.css?v=20261120-logo-static">
-  <link rel="stylesheet" href="/frontend/campaigns.css?v=20261204-t7-contacts">
+  <link rel="stylesheet" href="/frontend/campaigns.css?v=20261211-followups">
 </head>
 <body>
   <div class="page console-page">
@@ -351,6 +351,19 @@
               <div class="check-row">
                 <label class="check"><input id="campaign-weekdays" type="checkbox"> Weekdays only</label>
               </div>
+              <div class="followup-block">
+                <div class="followup-head">
+                  <div>
+                    <h5>Follow-ups</h5>
+                    <p class="muted small">Extra emails sent automatically after the first one, in the same thread.</p>
+                  </div>
+                  <button type="button" id="add-followup-button" class="btn btn-ghost btn-sm">Add step</button>
+                </div>
+                <div id="campaign-followups" class="followup-list"></div>
+                <label class="check hidden" data-followup-enabled>
+                  <input id="campaign-followup-enabled" type="checkbox" checked> Enable follow-ups
+                </label>
+              </div>
             </div>
 
             <div class="wizard-step hidden" data-step="4">
@@ -595,8 +608,29 @@
         </div>
         <button type="button" class="close-btn" data-close="report-modal" aria-label="Close">&times;</button>
       </div>
+      <div class="report-tabs" role="tablist">
+        <button type="button" class="report-tab active" data-report-tab="report" role="tab" aria-selected="true">Report</button>
+        <button type="button" class="report-tab" data-report-tab="settings" role="tab" aria-selected="false">Settings</button>
+      </div>
       <div id="report-body" class="modal-body">
         <p class="muted">Loading report…</p>
+      </div>
+      <div id="report-settings" class="modal-body hidden">
+        <div class="followup-block">
+          <div class="followup-head">
+            <div>
+              <h4>Follow-ups</h4>
+              <p class="muted small">Sent in order after the initial email, in the same thread. A bounce cancels the remaining steps.</p>
+            </div>
+            <button type="button" id="add-settings-followup" class="btn btn-ghost btn-sm">Add step</button>
+          </div>
+          <div id="settings-followups" class="followup-list"></div>
+          <label class="check hidden" data-followup-enabled>
+            <input id="settings-followup-enabled" type="checkbox" checked> Enable follow-ups
+          </label>
+        </div>
+        <div id="settings-form-error" class="notice error hidden" role="alert"></div>
+        <button type="button" id="save-followups-button" class="btn btn-primary">Save follow-ups</button>
       </div>
       <div class="modal-footer">
         <button type="button" id="report-sync-button" class="btn btn-ghost">Sync sheet</button>
@@ -751,6 +785,6 @@
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   <!-- Bump ?v= when campaigns.js changes; a build-time hash would remove this manual step. -->
-  <script src="/frontend/campaigns.js?v=20261204-t8-friendly-errors"></script>
+  <script src="/frontend/campaigns.js?v=20261211-followups"></script>
 </body>
 </html>

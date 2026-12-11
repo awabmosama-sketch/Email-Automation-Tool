@@ -207,6 +207,80 @@ function senderLabel(sender) {
   return sender.name ? `${sender.email} · ${sender.name}` : sender.email;
 }
 
+/* Follow-up editor: the wizard and the campaign Settings tab share it. */
+
+function followupEnabledWrap(container) {
+  return container.parentElement.querySelector("[data-followup-enabled]");
+}
+
+function syncFollowupControls(container) {
+  const wrap = followupEnabledWrap(container);
+  if (!wrap) return;
+  const hasSteps = container.children.length > 0;
+  wrap.classList.toggle("hidden", !hasSteps);
+  if (!hasSteps) wrap.querySelector("input").checked = false;
+}
+
+function addFollowupRow(container, step = {}) {
+  const row = document.createElement("div");
+  row.className = "followup-row";
+  row.dataset.followup = "";
+  row.innerHTML = `
+    <span class="muted small">After</span>
+    <input class="followup-days" type="number" min="1" max="60" step="1"
+      value="${Number(step.delay_days) || 3}" aria-label="Days after the previous email">
+    <span class="muted small">days, send</span>
+    <select class="followup-template" aria-label="Follow-up template"></select>
+    <button type="button" class="btn btn-danger-ghost btn-sm" data-remove-followup>Remove</button>`;
+  fillSelect(
+    row.querySelector(".followup-template"),
+    state.templates,
+    "Choose template",
+    (item) => item.name,
+    step.template_id || ""
+  );
+  container.appendChild(row);
+  syncFollowupControls(container);
+}
+
+function collectFollowups(container) {
+  return [...container.querySelectorAll("[data-followup]")]
+    .map((row) => ({
+      delay_days: Number(row.querySelector(".followup-days").value),
+      template_id: row.querySelector(".followup-template").value,
+    }))
+    .filter((step) => step.template_id);
+}
+
+function renderFollowupEditor(container, steps, enabled) {
+  if (!container) return;
+  container.innerHTML = "";
+  (steps || []).forEach((step) => addFollowupRow(container, step));
+  syncFollowupControls(container);
+  const box = followupEnabledWrap(container)?.querySelector("input");
+  if (box) box.checked = Boolean(enabled) && container.children.length > 0;
+}
+
+function handleFollowupRemove(event) {
+  const button = event.target.closest("[data-remove-followup]");
+  if (!button) return;
+  const row = button.closest("[data-followup]");
+  const container = row.parentElement;
+  row.remove();
+  syncFollowupControls(container);
+}
+
+$("campaign-followups").addEventListener("click", handleFollowupRemove);
+$("settings-followups").addEventListener("click", handleFollowupRemove);
+$("add-followup-button").addEventListener("click", () => {
+  addFollowupRow($("campaign-followups"));
+  $("campaign-followup-enabled").checked = true;
+});
+$("add-settings-followup").addEventListener("click", () => {
+  addFollowupRow($("settings-followups"));
+  $("settings-followup-enabled").checked = true;
+});
+
 /* ------------------------------------------------------------------ */
 /* Data loading                                                        */
 /* ------------------------------------------------------------------ */
@@ -832,6 +906,11 @@ function openCampaignModal(campaign = null) {
   $("campaign-work-start").value = String(campaign?.work_start_hour ?? 9);
   $("campaign-work-end").value = String(campaign?.work_end_hour ?? 18);
   $("campaign-ai-wrap").classList.toggle("hidden", !$("campaign-use-ai").checked);
+  renderFollowupEditor(
+    $("campaign-followups"),
+    campaign?.followups || [],
+    campaign ? campaign.followup_enabled !== false : true
+  );
   $("sheet-preview").classList.add("hidden");
   $("sheet-preview").innerHTML = "";
   $("campaign-form-error").classList.add("hidden");
@@ -1049,6 +1128,9 @@ $("campaign-form").addEventListener("submit", async (event) => {
     ai_prompt: $("campaign-ai-prompt").value.trim(),
     unsubscribe_base_url: $("campaign-unsubscribe").value.trim(),
     mapping: state.mapping,
+    followups: collectFollowups($("campaign-followups")),
+    followup_enabled:
+      $("campaign-followups").children.length > 0 && $("campaign-followup-enabled").checked,
   };
   const hourly = numberOrUndefined("campaign-hourly");
   const daily = numberOrUndefined("campaign-daily");
@@ -1510,6 +1592,22 @@ function reportTile(label, value) {
   return `<div class="report-tile"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`;
 }
 
+function showReportTab(tab) {
+  document.querySelectorAll("[data-report-tab]").forEach((button) => {
+    const active = button.dataset.reportTab === tab;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-selected", String(active));
+  });
+  $("report-body").classList.toggle("hidden", tab !== "report");
+  $("report-settings").classList.toggle("hidden", tab !== "settings");
+  $("report-sync-button").classList.toggle("hidden", tab !== "report");
+  $("report-toggle-button").classList.toggle("hidden", tab !== "report");
+}
+
+document.querySelectorAll("[data-report-tab]").forEach((button) => {
+  button.addEventListener("click", () => showReportTab(button.dataset.reportTab));
+});
+
 function renderReport(report) {
   const campaign = report.campaign || {};
   const counts = report.counts || {};
@@ -1521,7 +1619,15 @@ function renderReport(report) {
 
   const recipients = (report.recipients || [])
     .map((recipient) => {
-      const options = ["sent", "inboxed", "spam_alert", "bounced", "failed", "skipped"]
+      const options = [
+        "sent",
+        "inboxed",
+        "spam_alert",
+        "awaiting_followup",
+        "bounced",
+        "failed",
+        "skipped",
+      ]
         .map(
           (status) =>
             `<option value="${status}"${status === recipient.status ? " selected" : ""}>${status.replace(
@@ -1536,6 +1642,8 @@ function renderReport(report) {
           recipient.company_name || ""
         )}</span></td>
         <td>${statusChip(recipient.status)}</td>
+        <td>${Number(recipient.followup_step || 0)}</td>
+        <td class="muted small">${esc(fmtDate(recipient.next_followup_at))}</td>
         <td><select data-recipient="${esc(recipient.id)}" aria-label="Update status">${options}</select></td>
         <td class="muted small">${esc(recipient.error || "—")}</td>
         <td class="muted small">${esc(fmtDate(recipient.updated_at))}</td>
@@ -1567,8 +1675,8 @@ function renderReport(report) {
       <h4>Recipients</h4>
       <div class="table-scroll">
         <table class="recipient-table">
-          <thead><tr><th>Email</th><th>Lead</th><th>Status</th><th>Set status</th><th>Last error</th><th>Updated</th></tr></thead>
-          <tbody>${recipients || `<tr><td colspan="6" class="muted">No recipients yet. Sync the sheet.</td></tr>`}</tbody>
+          <thead><tr><th>Email</th><th>Lead</th><th>Status</th><th>Step</th><th>Next follow-up</th><th>Set status</th><th>Last error</th><th>Updated</th></tr></thead>
+          <tbody>${recipients || `<tr><td colspan="8" class="muted">No recipients yet. Sync the sheet.</td></tr>`}</tbody>
         </table>
       </div>
     </div>
@@ -1588,6 +1696,14 @@ function renderReport(report) {
     toggle.textContent = "Start";
     toggle.dataset.mode = "start";
   }
+
+  renderFollowupEditor(
+    $("settings-followups"),
+    campaign.followups || [],
+    campaign.followup_enabled !== false
+  );
+  setFormError("settings-form-error", "");
+  showReportTab("report");
 }
 
 async function openReport(campaignId) {
@@ -1642,6 +1758,30 @@ $("report-toggle-button").addEventListener("click", async (event) => {
       await openReport(campaign.id);
     } catch (error) {
       notify(error.message, "error");
+    }
+  });
+});
+
+$("save-followups-button").addEventListener("click", async (event) => {
+  const report = state.report;
+  if (!report) return;
+  setFormError("settings-form-error", "");
+  const steps = collectFollowups($("settings-followups"));
+  await withBusy(event.currentTarget, "Saving…", async () => {
+    try {
+      await api(`/api/campaigns/${encodeURIComponent(report.campaign.id)}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          followups: steps,
+          followup_enabled: steps.length > 0 && $("settings-followup-enabled").checked,
+        }),
+      });
+      notify("Follow-ups saved.");
+      await loadOverview();
+      await openReport(report.campaign.id);
+      showReportTab("settings");
+    } catch (error) {
+      setFormError("settings-form-error", error.message);
     }
   });
 });
@@ -1947,6 +2087,13 @@ function showCampaignWizardStep(step) {
         <span>Template: <b>${esc($("campaign-template").selectedOptions[0]?.textContent || "—")}</b></span>
         <span>Brand: <b>${esc($("campaign-brand").selectedOptions[0]?.textContent || "—")}</b></span>
         <span>Caps: <b>${esc($("campaign-hourly").value || "default")}/hr · ${esc($("campaign-daily").value || "default")}/day</b></span>
+        <span>Follow-ups: <b>${esc(
+          $("campaign-followups").children.length
+            ? `${$("campaign-followups").children.length} step(s)${
+                $("campaign-followup-enabled").checked ? "" : " (disabled)"
+              }`
+            : "none"
+        )}</b></span>
       `;
     }
   }
