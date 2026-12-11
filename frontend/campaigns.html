@@ -8,8 +8,8 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="icon" type="image/svg+xml" href="/frontend/favicon.svg">
-  <link rel="stylesheet" href="/frontend/styles.css?v=20261120-logo-static">
-  <link rel="stylesheet" href="/frontend/campaigns.css?v=20261211-catchup">
+  <link rel="stylesheet" href="/frontend/styles.css?v=20261216-mega-hci-overhaul">
+  <link rel="stylesheet" href="/frontend/campaigns.css?v=20261216-mega-hci-overhaul">
 </head>
 <body>
   <div class="page console-page">
@@ -28,6 +28,7 @@
       </a>
       <div class="topbar-actions">
         <a class="btn btn-ghost btn-sm" href="/">Composer</a>
+        <button type="button" class="btn btn-ghost btn-sm" data-page="contacts">Contacts</button>
         <button type="button" id="readiness-badge" class="readiness-badge" title="Launch readiness" aria-label="Launch readiness">Checking readiness…</button>
         <span class="status" title="Queue worker status">
           <span id="worker-dot" class="status-dot"></span>
@@ -53,11 +54,10 @@
       </div>
     </section>
 
-    <!-- TOP-LEVEL NAV (6 pages) -->
+    <!-- TOP-LEVEL NAV (5 pages) -->
     <nav class="console-tabs" role="tablist" aria-label="Console pages">
       <button type="button" class="tab active" data-page="dashboard" role="tab" aria-selected="true">Dashboard</button>
       <button type="button" class="tab" data-page="campaigns" role="tab" aria-selected="false">Campaigns</button>
-      <button type="button" class="tab" data-page="contacts" role="tab" aria-selected="false">Contacts</button>
       <button type="button" class="tab" data-page="senders" role="tab" aria-selected="false">Senders</button>
       <button type="button" class="tab" data-page="templates" role="tab" aria-selected="false">Templates</button>
       <button type="button" class="tab" data-page="settings" role="tab" aria-selected="false">Settings</button>
@@ -68,41 +68,73 @@
     <main>
       <!-- DASHBOARD (read-only) -->
       <section id="page-dashboard" class="tab-panel" role="tabpanel">
-        <section class="stat-grid" aria-label="Workspace totals">
+        <section class="stat-grid stat-grid-4" aria-label="Workspace totals">
           <article class="stat-card">
-            <span class="stat-label">Sent</span>
+            <span class="stat-label">Total sent</span>
             <strong id="stat-sent">0</strong>
             <span class="stat-foot" id="stat-today">0 today</span>
           </article>
           <article class="stat-card">
-            <span class="stat-label">Queued</span>
+            <span class="stat-label">Total replied</span>
+            <strong id="stat-replied">0</strong>
+            <span class="stat-foot" id="stat-reply-rate">0% reply rate</span>
+          </article>
+          <article class="stat-card">
+            <span class="stat-label">Total queued</span>
             <strong id="stat-queued">0</strong>
             <span class="stat-foot" id="stat-running">0 running campaigns</span>
           </article>
           <article class="stat-card">
-            <span class="stat-label">Bounced</span>
-            <strong id="stat-bounced">0</strong>
-            <span class="stat-foot" id="stat-bounce-rate">0% bounce rate</span>
-          </article>
-          <article class="stat-card">
-            <span class="stat-label">Inboxed</span>
-            <strong id="stat-inboxed">0</strong>
-            <span class="stat-foot">Reported by provider webhook</span>
-          </article>
-          <article class="stat-card">
-            <span class="stat-label">Spam alerts</span>
-            <strong id="stat-spam">0</strong>
-            <span class="stat-foot" id="stat-spam-rate">0% spam rate</span>
+            <span class="stat-label">System health</span>
+            <strong id="stat-health">Checking…</strong>
+            <span class="stat-foot">Worker, IMAP, catch-up</span>
           </article>
         </section>
+
+        <div class="dashboard-grid">
+          <section class="card health-card" aria-label="System health">
+            <div class="health-head">
+              <div>
+                <h2>System health</h2>
+                <p class="muted small">Live status of the three parts that move mail.</p>
+              </div>
+              <button type="button" id="refresh-button" class="btn btn-ghost btn-sm">Refresh</button>
+            </div>
+            <ul class="health-list">
+              <li>
+                <div><strong>Worker</strong><span class="muted small">Queue processing loop</span></div>
+                <span id="health-worker" class="health-chip unknown">Checking…</span>
+              </li>
+              <li>
+                <div><strong>IMAP</strong><span class="muted small">Reply and bounce tracking</span></div>
+                <span id="health-imap" class="health-chip unknown">Checking…</span>
+              </li>
+              <li>
+                <div><strong>Vercel catch-up</strong><span class="muted small">Wake-up processing</span></div>
+                <span id="health-catchup" class="health-chip unknown">Checking…</span>
+              </li>
+            </ul>
+          </section>
+
+          <section class="card quick-card" aria-label="Quick actions">
+            <div class="health-head">
+              <div>
+                <h2>Quick actions</h2>
+                <p class="muted small">The three jobs you start most often.</p>
+              </div>
+            </div>
+            <div class="quick-actions">
+              <button type="button" id="quick-new-campaign" class="btn btn-primary">+ New campaign</button>
+              <button type="button" id="run-queue-button" class="btn btn-ghost">Run queue now</button>
+              <button type="button" id="quick-force-catchup" class="btn btn-ghost">Force catch-up</button>
+            </div>
+          </section>
+        </div>
+
         <div class="console-toolbar">
           <div>
             <h2>Active campaigns</h2>
             <p class="muted small">Read-only overview. Open Campaigns to manage.</p>
-          </div>
-          <div class="toolbar-actions">
-            <button type="button" id="refresh-button" class="btn btn-ghost btn-sm">Refresh</button>
-            <button type="button" id="run-queue-button" class="btn btn-ghost btn-sm">Run queue now</button>
           </div>
         </div>
         <div id="campaign-list" class="card-list">
@@ -133,6 +165,95 @@
           <button type="button" id="new-brand-button" class="btn btn-primary btn-sm">+ New brand</button>
         </div>
         <div id="brand-list" class="card-list"></div>
+      </section>
+
+      <!-- CAMPAIGN DETAIL (read-only view + scoped edits) -->
+      <section id="page-campaign-detail" class="tab-panel hidden" role="tabpanel">
+        <div class="detail-topbar">
+          <button type="button" id="campaign-detail-back" class="btn btn-ghost btn-sm">&larr; Campaigns</button>
+          <div class="detail-title">
+            <h2 id="campaign-detail-name">Campaign</h2>
+            <span id="campaign-detail-status"></span>
+            <span id="campaign-detail-sub" class="muted small"></span>
+          </div>
+          <div class="toolbar-actions">
+            <button type="button" id="campaign-detail-sync" class="btn btn-ghost btn-sm">Sync sheet</button>
+            <button type="button" id="campaign-detail-edit" class="btn btn-ghost btn-sm">Edit</button>
+            <button type="button" id="campaign-detail-toggle" class="btn btn-primary btn-sm">Pause</button>
+          </div>
+        </div>
+
+        <nav class="detail-tabs" role="tablist" aria-label="Campaign sections">
+          <button type="button" class="report-tab active" data-detail-tab="queue" role="tab" aria-selected="true">Queue / Recipients</button>
+          <button type="button" class="report-tab" data-detail-tab="report" role="tab" aria-selected="false">Report / Analytics</button>
+          <button type="button" class="report-tab" data-detail-tab="settings" role="tab" aria-selected="false">Settings</button>
+        </nav>
+
+        <div id="campaign-detail-queue" class="detail-panel">
+          <div id="campaign-detail-counts" class="detail-counts"></div>
+          <div id="campaign-detail-filters" class="report-filters" role="group" aria-label="Filter recipients">
+            <button type="button" class="filter-chip active" data-queue-filter="all" aria-pressed="true">All</button>
+            <button type="button" class="filter-chip" data-queue-filter="replied" aria-pressed="false">Replied</button>
+            <button type="button" class="filter-chip" data-queue-filter="bounced" aria-pressed="false">Bounced</button>
+            <button type="button" class="filter-chip" data-queue-filter="awaiting" aria-pressed="false">Awaiting follow-up</button>
+            <button type="button" class="filter-chip" data-queue-filter="deduped" aria-pressed="false">Deduplicated</button>
+            <button type="button" class="filter-chip" data-queue-filter="queued" aria-pressed="false">Queued</button>
+            <button type="button" class="filter-chip" data-queue-filter="failed" aria-pressed="false">Failed</button>
+          </div>
+          <div class="table-scroll">
+            <table class="recipient-table">
+              <thead>
+                <tr>
+                  <th>Email</th><th>Lead</th><th>Status</th><th>Step</th>
+                  <th>Next follow-up</th><th>Set status</th><th>Updated</th>
+                </tr>
+              </thead>
+              <tbody id="campaign-detail-queue-body">
+                <tr><td colspan="7" class="muted">Loading recipients…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="campaign-detail-report" class="detail-panel hidden">
+          <div id="campaign-detail-tiles" class="report-summary"></div>
+          <div class="report-section">
+            <h4>Recent events</h4>
+            <div id="campaign-detail-events" class="event-list"></div>
+          </div>
+        </div>
+
+        <div id="campaign-detail-settings" class="detail-panel hidden">
+          <div class="sequence-builder" data-sequence="settings">
+            <div class="sequence-head">
+              <div>
+                <h4>Email sequence</h4>
+                <p class="muted small">Sent in order after the initial email, in the same thread. A bounce cancels the remaining steps.</p>
+              </div>
+              <label class="check">
+                <input id="settings-followup-enabled" type="checkbox" checked data-sequence-enabled> Enable follow-up sequence
+              </label>
+            </div>
+            <div class="sequence-timeline">
+              <div class="sequence-step sequence-step-initial">
+                <span class="sequence-marker">1</span>
+                <div class="sequence-body">
+                  <div class="sequence-step-head">
+                    <strong class="sequence-step-title">Initial Email</strong>
+                  </div>
+                  <label class="sequence-field">Send
+                    <select id="settings-sequence-template" class="sequence-initial-template" aria-label="Initial email template"></select>
+                  </label>
+                </div>
+              </div>
+              <div id="settings-followups" class="sequence-steps"></div>
+              <button type="button" id="add-settings-followup" class="btn btn-ghost btn-sm sequence-add" data-add-followup="settings-followups">+ Add Follow-up</button>
+            </div>
+            <p class="muted small sequence-hint" data-sequence-hint></p>
+          </div>
+          <div id="settings-form-error" class="notice error hidden" role="alert"></div>
+          <button type="button" id="save-followups-button" class="btn btn-primary">Save follow-ups</button>
+        </div>
       </section>
 
       <!-- CONTACTS -->
@@ -197,6 +318,127 @@
           <button type="button" id="new-sender-button" class="btn btn-primary btn-sm">+ New sender</button>
         </div>
         <div id="sender-list" class="card-list"></div>
+      </section>
+
+      <!-- SENDER DETAIL (segmented by job) -->
+      <section id="page-sender-detail" class="tab-panel hidden" role="tabpanel">
+        <div class="detail-topbar">
+          <button type="button" id="sender-detail-back" class="btn btn-ghost btn-sm">&larr; Senders</button>
+          <div class="detail-title">
+            <h2 id="sender-detail-name">Sender</h2>
+            <span id="sender-detail-tracking" class="health-chip unknown">Checking…</span>
+            <span id="sender-detail-sub" class="muted small"></span>
+          </div>
+          <div class="toolbar-actions">
+            <button type="button" id="sender-detail-test" class="btn btn-ghost btn-sm">Send test</button>
+            <button type="button" id="sender-detail-edit" class="btn btn-ghost btn-sm">Edit</button>
+            <button type="button" id="sender-detail-delete" class="btn btn-danger-ghost btn-sm">Delete</button>
+          </div>
+        </div>
+
+        <nav class="detail-tabs" role="tablist" aria-label="Sender sections">
+          <button type="button" class="report-tab active" data-sender-tab="overview" role="tab" aria-selected="true">Overview</button>
+          <button type="button" class="report-tab" data-sender-tab="auth" role="tab" aria-selected="false">Authentication / DNS</button>
+          <button type="button" class="report-tab" data-sender-tab="imap" role="tab" aria-selected="false">IMAP Settings</button>
+          <button type="button" class="report-tab" data-sender-tab="limits" role="tab" aria-selected="false">Limits</button>
+        </nav>
+
+        <div id="sender-tab-overview" class="detail-panel">
+          <div id="sender-overview-body" class="card sender-overview">
+            <p class="muted small">Loading sender…</p>
+          </div>
+        </div>
+
+        <div id="sender-tab-auth" class="detail-panel hidden">
+          <div class="card detail-form">
+            <div class="limits-head">
+              <div>
+                <h3>Authentication / DNS</h3>
+                <p class="muted small">These values describe the domain this sender uses. Check DNS after changing them.</p>
+              </div>
+              <button type="button" id="sd-save-auth" class="btn btn-primary btn-sm">Save authentication</button>
+            </div>
+            <div class="grid grid-3 settings-fields">
+              <label><span class="field-label">DKIM selector</span>
+                <input id="sd-dkim" maxlength="100" placeholder="e.g. zoho">
+              </label>
+              <label><span class="field-label">SPF include</span>
+                <input id="sd-spf" maxlength="255" placeholder="include:zoho.com">
+              </label>
+              <label><span class="field-label">DMARC policy</span>
+                <select id="sd-dmarc">
+                  <option value="none">p=none — monitor</option>
+                  <option value="quarantine">p=quarantine</option>
+                  <option value="reject">p=reject</option>
+                </select>
+              </label>
+            </div>
+            <div class="catchup-actions">
+              <button type="button" id="sd-dns-check" class="btn btn-ghost btn-sm">Run DNS check</button>
+              <span class="muted small">Results appear below.</span>
+            </div>
+            <div id="sd-dns-result" class="dns-grid"></div>
+          </div>
+        </div>
+
+        <div id="sender-tab-imap" class="detail-panel hidden">
+          <div class="card detail-form">
+            <div class="limits-head">
+              <div>
+                <h3>IMAP settings</h3>
+                <p class="muted small">Reply and bounce tracking reads this mailbox. Leave the host blank to use the provider default.</p>
+              </div>
+              <button type="button" id="sd-imap-save" class="btn btn-primary btn-sm">Save IMAP settings</button>
+            </div>
+            <div class="grid grid-3 settings-fields">
+              <label><span class="field-label">IMAP host</span>
+                <input id="sd-imap-host" maxlength="255" placeholder="imap.zoho.com">
+              </label>
+              <label><span class="field-label">Port</span>
+                <input id="sd-imap-port" type="number" min="0" max="65535" placeholder="993">
+              </label>
+              <label><span class="field-label">Security</span>
+                <select id="sd-imap-security">
+                  <option value="">Provider default</option>
+                  <option value="ssl">SSL</option>
+                  <option value="starttls">STARTTLS</option>
+                  <option value="none">None</option>
+                </select>
+              </label>
+            </div>
+            <label><span class="field-label">IMAP username <span class="optional">(blank = SMTP username)</span></span>
+              <input id="sd-imap-username" maxlength="320" placeholder="you@yourdomain.com">
+            </label>
+            <label class="check"><input id="sd-imap-enabled" type="checkbox"> Poll this mailbox for replies</label>
+            <div class="catchup-actions">
+              <button type="button" id="sd-imap-test" class="btn btn-ghost btn-sm">Test IMAP</button>
+              <span class="muted small">The test logs in and counts messages. It sends nothing.</span>
+            </div>
+            <div id="sd-imap-result" class="notice hidden" role="status" aria-live="polite"></div>
+          </div>
+        </div>
+
+        <div id="sender-tab-limits" class="detail-panel hidden">
+          <div class="card detail-form">
+            <div class="limits-head">
+              <div>
+                <h3>Limits</h3>
+                <p class="muted small">Sender caps sit on top of global and campaign limits. Zero means unlimited; warm-up still applies.</p>
+              </div>
+              <button type="button" id="sd-save-limits" class="btn btn-primary btn-sm">Save limits</button>
+            </div>
+            <div class="grid grid-2 settings-fields">
+              <label><span class="field-label">Hourly cap</span>
+                <input id="sd-hourly" type="number" min="0" max="100" placeholder="0">
+              </label>
+              <label><span class="field-label">Daily cap</span>
+                <input id="sd-daily" type="number" min="0" max="1000" placeholder="0">
+              </label>
+            </div>
+            <label class="check"><input id="sd-warmup-disabled" type="checkbox"> Skip warm-up (use the full daily cap immediately)</label>
+            <p class="muted small" id="sd-warmup-note"></p>
+          </div>
+        </div>
       </section>
 
       <!-- TEMPLATES -->
@@ -342,32 +584,8 @@
             </div>
 
             <div class="wizard-step hidden" data-step="3">
-              <h4>Step 3 — Sending</h4>
-              <div class="grid grid-4">
-                <label>Per hour
-                  <input id="campaign-hourly" type="number" min="1" max="100" step="1">
-                </label>
-                <label>Per day
-                  <input id="campaign-daily" type="number" min="1" max="500" step="1">
-                </label>
-                <label>Min delay (min)
-                  <input id="campaign-delay-min" type="number" min="1" max="240" step="1">
-                </label>
-                <label>Max delay (min)
-                  <input id="campaign-delay-max" type="number" min="1" max="240" step="1">
-                </label>
-              </div>
-              <div class="grid grid-2">
-                <label>Send window starts
-                  <select id="campaign-work-start"></select>
-                </label>
-                <label>Send window ends
-                  <select id="campaign-work-end"></select>
-                </label>
-              </div>
-              <div class="check-row">
-                <label class="check"><input id="campaign-weekdays" type="checkbox"> Weekdays only</label>
-              </div>
+              <h4>Step 3 — Sequence</h4>
+              <p class="muted small">Build the follow-up sequence here. This is what the campaign sends after the first email.</p>
               <div class="sequence-builder" data-sequence="campaign">
                 <div class="sequence-head">
                   <div>
@@ -398,7 +616,33 @@
             </div>
 
             <div class="wizard-step hidden" data-step="4">
-              <h4>Step 4 — Review</h4>
+              <h4>Step 4 — Sending rules</h4>
+              <div class="grid grid-4">
+                <label>Per hour
+                  <input id="campaign-hourly" type="number" min="1" max="100" step="1">
+                </label>
+                <label>Per day
+                  <input id="campaign-daily" type="number" min="1" max="500" step="1">
+                </label>
+                <label>Min delay (min)
+                  <input id="campaign-delay-min" type="number" min="1" max="240" step="1">
+                </label>
+                <label>Max delay (min)
+                  <input id="campaign-delay-max" type="number" min="1" max="240" step="1">
+                </label>
+              </div>
+              <div class="grid grid-2">
+                <label>Send window starts
+                  <select id="campaign-work-start"></select>
+                </label>
+                <label>Send window ends
+                  <select id="campaign-work-end"></select>
+                </label>
+              </div>
+              <div class="check-row">
+                <label class="check"><input id="campaign-weekdays" type="checkbox"> Weekdays only</label>
+              </div>
+              <div class="report-section"><h4>Review</h4></div>
               <div id="campaign-review" class="entity-meta campaign-review"></div>
             </div>
           </div>
@@ -663,61 +907,6 @@
   <!-- TEMPLATE EDITOR already above? no, template modal here -->
   <!-- (template-modal already defined above) -->
 
-  <!-- CAMPAIGN REPORT -->
-  <div id="report-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="report-modal-title">
-    <div class="modal-card report-modal">
-      <div class="modal-header">
-        <div>
-          <h3 id="report-modal-title">Campaign report</h3>
-          <p class="muted small" id="report-subtitle"></p>
-        </div>
-        <button type="button" class="close-btn" data-close="report-modal" aria-label="Close">&times;</button>
-      </div>
-      <div class="report-tabs" role="tablist">
-        <button type="button" class="report-tab active" data-report-tab="report" role="tab" aria-selected="true">Report</button>
-        <button type="button" class="report-tab" data-report-tab="settings" role="tab" aria-selected="false">Settings</button>
-      </div>
-      <div id="report-body" class="modal-body">
-        <p class="muted">Loading report…</p>
-      </div>
-      <div id="report-settings" class="modal-body hidden">
-        <div class="sequence-builder" data-sequence="settings">
-          <div class="sequence-head">
-            <div>
-              <h4>Email sequence</h4>
-              <p class="muted small">Sent in order after the initial email, in the same thread. A bounce cancels the remaining steps.</p>
-            </div>
-            <label class="check">
-              <input id="settings-followup-enabled" type="checkbox" checked data-sequence-enabled> Enable follow-up sequence
-            </label>
-          </div>
-          <div class="sequence-timeline">
-            <div class="sequence-step sequence-step-initial">
-              <span class="sequence-marker">1</span>
-              <div class="sequence-body">
-                <div class="sequence-step-head">
-                  <strong class="sequence-step-title">Initial Email</strong>
-                </div>
-                <label class="sequence-field">Send
-                  <select id="settings-sequence-template" class="sequence-initial-template" aria-label="Initial email template"></select>
-                </label>
-              </div>
-            </div>
-            <div id="settings-followups" class="sequence-steps"></div>
-            <button type="button" id="add-settings-followup" class="btn btn-ghost btn-sm sequence-add" data-add-followup="settings-followups">+ Add Follow-up</button>
-          </div>
-          <p class="muted small sequence-hint" data-sequence-hint></p>
-        </div>
-        <div id="settings-form-error" class="notice error hidden" role="alert"></div>
-        <button type="button" id="save-followups-button" class="btn btn-primary">Save follow-ups</button>
-      </div>
-      <div class="modal-footer">
-        <button type="button" id="report-sync-button" class="btn btn-ghost">Sync sheet</button>
-        <button type="button" id="report-toggle-button" class="btn btn-primary">Pause</button>
-      </div>
-    </div>
-  </div>
-
   <!-- DNS MODAL -->
   <div id="dns-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="dns-modal-title">
     <div class="modal-card">
@@ -864,6 +1053,6 @@
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   <!-- Bump ?v= when campaigns.js changes; a build-time hash would remove this manual step. -->
-  <script src="/frontend/campaigns.js?v=20261211-catchup"></script>
+  <script src="/frontend/campaigns.js?v=20261216-mega-hci-overhaul"></script>
 </body>
 </html>

@@ -679,3 +679,39 @@ input:focus, textarea:focus, select:focus {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* ---------- Global page navigation ---------- */
+.topnav { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
+.topnav a {
+  padding: 7px 10px;
+  border-radius: 8px;
+  color: var(--muted);
+  text-decoration: none;
+  font: 500 12.5px var(--display);
+  white-space: nowrap;
+}
+.topnav a:hover { color: var(--ink); background: var(--paper); }
+
+/* ---------- Progressive disclosure in the composer ---------- */
+.pitch-step { margin: -4px 0 0; }
+.pitch-panel > summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+  padding: 2px 0;
+}
+.pitch-panel > summary::-webkit-details-marker { display: none; }
+.pitch-panel > summary::after {
+  content: "+";
+  margin-left: auto;
+  color: var(--muted);
+  font: 500 16px var(--mono);
+  line-height: 1;
+}
+.pitch-panel[open] > summary::after { content: "−"; }
+.pitch-panel[open] > summary { padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.pitch-panel > .details-body { display: grid; gap: 14px; padding-top: 14px; }

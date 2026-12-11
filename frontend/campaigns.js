@@ -201,12 +201,17 @@ function renderCatchupStatus(settings = {}) {
     toggle.checked = Boolean(settings.serverless_catchup_enabled);
   }
   const status = $("catchup-status");
-  if (!status) return;
   const tick = settings.last_catchup_tick || "";
-  status.textContent = `Last catch-up: ${timeAgo(tick)}`;
-  status.title = tick
-    ? new Date(tick).toLocaleString()
-    : "No catch-up has run yet.";
+  if (status) {
+    status.textContent = `Last catch-up: ${timeAgo(tick)}`;
+    status.title = tick
+      ? new Date(tick).toLocaleString()
+      : "No catch-up has run yet.";
+  }
+  renderCatchupHealth(
+    settings.serverless_catchup_enabled !== false,
+    tick
+  );
 }
 
 async function loadCatchupSettings() {
@@ -807,19 +812,56 @@ document.addEventListener("keydown", (event) => {
   });
 });
 
+function setHealthChip(id, state, label) {
+  const chip = $(id);
+  if (!chip) return;
+  chip.className = `health-chip ${state}`;
+  chip.textContent = label;
+}
+
+function renderCatchupHealth(enabled, tick) {
+  setHealthChip("health-catchup", enabled ? "ok" : "warn", enabled ? "Active" : "Disabled");
+  const chip = $("health-catchup");
+  if (chip) {
+    chip.title = tick
+      ? `Last catch-up: ${new Date(tick).toLocaleString()}`
+      : "No catch-up has run yet.";
+  }
+}
+
+function renderSystemHealth(data) {
+  const workerActive = Boolean(data.queue_worker);
+  setHealthChip("health-worker", workerActive ? "ok" : "warn", workerActive ? "Active" : "Idle");
+
+  const tracked = (state.senders || []).filter((sender) => sender.imap_enabled);
+  const broken = tracked.filter((sender) => sender.last_imap_error);
+  let imapState = "unknown";
+  let imapLabel = "Not configured";
+  if (tracked.length) {
+    imapState = broken.length ? "bad" : "ok";
+    imapLabel = broken.length ? `Failed (${broken.length})` : `Connected (${tracked.length})`;
+  }
+  setHealthChip("health-imap", imapState, imapLabel);
+
+  const health = $("stat-health");
+  if (health) {
+    const degraded = (workerActive ? 0 : 1) + (broken.length ? 1 : 0);
+    health.textContent = degraded ? "Degraded" : tracked.length ? "Healthy" : "Ready";
+  }
+}
+
 function renderOverview(data) {
   const totals = data.totals || {};
   $("stat-sent").textContent = Number(totals.sent || 0).toLocaleString();
   $("stat-today").textContent = `${Number(totals.sent_today || 0).toLocaleString()} today`;
+  $("stat-replied").textContent = Number(totals.replied || 0).toLocaleString();
+  const sentTotal = Number(totals.sent || 0);
+  const replyRate = sentTotal > 0 ? ((Number(totals.replied || 0) / sentTotal) * 100).toFixed(1) : "0.0";
+  $("stat-reply-rate").textContent = `${replyRate}% reply rate`;
   $("stat-queued").textContent = Number(totals.queued || 0).toLocaleString();
   $("stat-running").textContent = `${Number(totals.running || 0)} running campaign${
     Number(totals.running || 0) === 1 ? "" : "s"
   }`;
-  $("stat-bounced").textContent = Number(totals.bounced || 0).toLocaleString();
-  $("stat-bounce-rate").textContent = `${Number(totals.bounce_rate || 0)}% bounce rate`;
-  $("stat-inboxed").textContent = Number(totals.inboxed || 0).toLocaleString();
-  $("stat-spam").textContent = Number(totals.spam_alert || 0).toLocaleString();
-  $("stat-spam-rate").textContent = `${Number(totals.spam_rate || 0)}% spam rate`;
 
   const settingsWorker = $("settings-worker");
   if (settingsWorker) settingsWorker.textContent = data.queue_worker ? "active" : "cron mode";
@@ -830,12 +872,8 @@ function renderOverview(data) {
   state.limits = limits;
   const hourlyInput = $("limit-hourly");
   const dailyInput = $("limit-daily");
-  if (hourlyInput && limits.hourly_limit != null) {
-    hourlyInput.value = limits.hourly_limit;
-  }
-  if (dailyInput && limits.daily_limit != null) {
-    dailyInput.value = limits.daily_limit;
-  }
+  if (hourlyInput && limits.hourly_limit != null) hourlyInput.value = limits.hourly_limit;
+  if (dailyInput && limits.daily_limit != null) dailyInput.value = limits.daily_limit;
   const usage = data.limits_usage || {};
   const usageLine = $("limits-usage");
   if (usageLine) {
@@ -853,64 +891,72 @@ function renderOverview(data) {
     worker.classList.remove("ready");
     workerText.textContent = "Cron mode";
   }
+
+  renderSystemHealth(data);
 }
 
 /* ------------------------------------------------------------------ */
 /* Campaigns                                                           */
 /* ------------------------------------------------------------------ */
 
+function campaignProgress(campaign) {
+  const stats = campaign.stats || {};
+  return `${Number(stats.sent || 0)} sent / ${Number(stats.replied || 0)} replied`;
+}
+
 function renderCampaigns() {
   const html = !state.campaigns.length
     ? `<div class="empty">No campaigns yet. Create one, paste a Google Sheet URL, then sync and start.</div>`
     : state.campaigns
-    .map((campaign) => {
-      const stats = campaign.stats || {};
-      const toggle =
-        campaign.status === "running"
-          ? `<button type="button" class="btn btn-ghost btn-sm" data-act="pause" data-id="${esc(campaign.id)}">Pause</button>`
-          : campaign.status === "completed"
-            ? `<button type="button" class="btn btn-ghost btn-sm" data-act="requeue" data-id="${esc(campaign.id)}">Requeue</button>`
-            : `<button type="button" class="btn btn-primary btn-sm" data-act="start" data-id="${esc(campaign.id)}">Start</button>`;
-      const nextSend = campaign.next_send_at
-        ? `<span>Next send <b>${esc(fmtDate(campaign.next_send_at))}</b></span>`
-        : "";
-      const limits = `${campaign.hourly_limit}/hr · ${campaign.daily_limit}/day · ${campaign.delay_min_minutes}–${campaign.delay_max_minutes} min delay`;
-      return `
-        <article class="entity-card">
+        .map((campaign) => {
+          const stats = campaign.stats || {};
+          const total = Number(stats.total || 0);
+          const sent = Number(stats.sent || 0);
+          const percent = total > 0 ? Math.min(100, Math.round((sent / total) * 100)) : 0;
+          const limits = `${campaign.hourly_limit}/hr · ${campaign.daily_limit}/day · ${campaign.delay_min_minutes}–${campaign.delay_max_minutes} min delay`;
+          const nextSend = campaign.next_send_at
+            ? `<span>Next send <b>${esc(fmtDate(campaign.next_send_at))}</b></span>`
+            : "";
+          const toggle =
+            campaign.status === "running"
+              ? `<button type="button" class="btn btn-ghost btn-sm" data-act="pause" data-id="${esc(campaign.id)}">Pause</button>`
+              : campaign.status === "completed"
+                ? `<button type="button" class="btn btn-ghost btn-sm" data-act="requeue" data-id="${esc(campaign.id)}">Requeue</button>`
+                : `<button type="button" class="btn btn-ghost btn-sm" data-act="start" data-id="${esc(campaign.id)}">Start</button>`;
+          return `
+        <article class="entity-card campaign-card">
           <div class="entity-head">
-            <div>
+            <div class="campaign-card-title">
               <h3>${esc(campaign.name)} ${statusChip(campaign.status)}</h3>
-              <p class="entity-sub">${esc(campaign.sender_email || "No sender")} · ${esc(
-                campaign.template_name || "No template"
-              )}${campaign.brand_name ? ` · ${esc(campaign.brand_name)}` : ""}</p>
+              <p class="entity-sub">${esc(campaignProgress(campaign))} · ${esc(
+                campaign.sender_email || "No sender"
+              )} · ${esc(campaign.template_name || "No template")}${
+                campaign.brand_name ? ` · ${esc(campaign.brand_name)}` : ""
+              }</p>
             </div>
             <div class="entity-actions">
-              ${toggle}
-              <button type="button" class="btn btn-ghost btn-sm" data-act="sync" data-id="${esc(campaign.id)}">Sync</button>
-              <button type="button" class="btn btn-ghost btn-sm" data-act="report" data-id="${esc(campaign.id)}">Report</button>
-              <button type="button" class="btn btn-ghost btn-sm" data-act="edit" data-id="${esc(campaign.id)}">Edit</button>
-              <button type="button" class="btn btn-danger-ghost btn-sm" data-act="delete" data-id="${esc(campaign.id)}">Delete</button>
+              <button type="button" class="btn btn-primary btn-sm" data-act="details" data-id="${esc(campaign.id)}">View details</button>
             </div>
           </div>
-          <div class="count-strip">
-            ${countCell("Total", stats.total)}
-            ${countCell("Queued", Number(stats.queued || 0) + Number(stats.scheduled || 0))}
-            ${countCell("Sent", stats.sent)}
-            ${countCell("Inboxed", stats.inboxed)}
-            ${countCell("Bounced", stats.bounced)}
-            ${countCell("Spam", stats.spam_alert)}
+          <div class="campaign-progress" role="img" aria-label="${percent}% sent">
+            <span style="width: ${percent}%"></span>
           </div>
           <div class="entity-meta">
             <span>${esc(limits)}</span>
             <span>Window <b>${String(campaign.work_start_hour ?? 9).padStart(2, "0")}:00–${String(
               campaign.work_end_hour ?? 18
             ).padStart(2, "0")}:00</b> ${esc(campaign.timezone || "UTC")}</span>
-            <span>Sheet <b>${campaign.sheet_url ? "linked" : "missing"}</b></span>
             ${nextSend}
           </div>
+          <div class="entity-actions campaign-card-actions">
+            ${toggle}
+            <button type="button" class="btn btn-ghost btn-sm" data-act="sync" data-id="${esc(campaign.id)}">Sync</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-act="edit" data-id="${esc(campaign.id)}">Edit</button>
+            <button type="button" class="btn btn-danger-ghost btn-sm" data-act="delete" data-id="${esc(campaign.id)}">Delete</button>
+          </div>
         </article>`;
-    })
-    .join("");
+        })
+        .join("");
   ["campaign-list", "campaign-list-page"].forEach((id) => {
     const el = $(id);
     if (el) el.innerHTML = html;
@@ -978,7 +1024,7 @@ async function handleCampaignListClick(event) {
   const act = button.dataset.act;
 
   if (act === "edit") return openCampaignModal(campaign);
-  if (act === "report") return openReport(campaign.id);
+  if (act === "details") return openCampaignDetail(campaign.id);
   if (act === "sync") return syncCampaign(campaign, button);
   if (act === "delete") return deleteCampaign(campaign);
 
@@ -1473,6 +1519,23 @@ document.querySelectorAll(".chip[data-placeholder]").forEach((chip) => {
 /* Senders                                                             */
 /* ------------------------------------------------------------------ */
 
+function senderTracking(sender) {
+  if (!sender.imap_enabled) {
+    return { state: "unknown", label: "Tracking off" };
+  }
+  if (sender.last_imap_error) {
+    return { state: "bad", label: "Tracking failed" };
+  }
+  return { state: "ok", label: "Tracking active" };
+}
+
+function trackingChip(sender) {
+  const tracking = senderTracking(sender);
+  return `<span class="health-chip ${tracking.state}" title="${esc(
+    sender.last_imap_error || "IMAP reply tracking"
+  )}">${tracking.label}</span>`;
+}
+
 function renderSenders() {
   const list = $("sender-list");
   if (!state.senders.length) {
@@ -1483,9 +1546,7 @@ function renderSenders() {
     .map((sender) => {
       const caps = [];
       const warmupActive = Boolean(sender.warmup_active);
-      const effectiveDaily = Number(
-        sender.effective_daily_cap ?? sender.daily_limit ?? 0
-      );
+      const effectiveDaily = Number(sender.effective_daily_cap ?? sender.daily_limit ?? 0);
       if (Number(sender.hourly_limit || 0) > 0) caps.push(`${sender.hourly_limit}/hr`);
       if (warmupActive) {
         caps.push(`${effectiveDaily}/day warm-up`);
@@ -1493,7 +1554,7 @@ function renderSenders() {
         caps.push(`${effectiveDaily}/day`);
       }
       return `
-        <article class="entity-card">
+        <article class="entity-card sender-card">
           <div class="entity-head">
             <div>
               <h3>${esc(sender.email)} ${sender.has_password ? "" : statusChip("draft")}</h3>
@@ -1502,43 +1563,263 @@ function renderSenders() {
               )} · ${esc(sender.host)}:${esc(sender.port)} ${esc(sender.security)}</p>
             </div>
             <div class="entity-actions">
-              <button type="button" class="btn btn-ghost btn-sm" data-act="dns" data-id="${esc(sender.id)}">DNS</button>
-              <button type="button" class="btn btn-ghost btn-sm" data-act="test" data-id="${esc(sender.id)}">Test</button>
-              <button type="button" class="btn btn-ghost btn-sm" data-act="edit" data-id="${esc(sender.id)}">Edit</button>
-              <button type="button" class="btn btn-danger-ghost btn-sm" data-act="delete" data-id="${esc(sender.id)}">Delete</button>
+              ${trackingChip(sender)}
+              <button type="button" class="btn btn-primary btn-sm" data-act="details" data-id="${esc(
+                sender.id
+              )}">View details</button>
             </div>
           </div>
           <div class="entity-meta">
-            <span>DKIM selector <b>${esc(sender.dkim_selector || "auto")}</b></span>
-            <span>SPF <b>${esc(sender.spf_include || "not set")}</b></span>
-            <span>DMARC <b>p=${esc(sender.dmarc_policy || "none")}</b></span>
-            ${
-              sender.provider === "outlook"
-                ? `<span>M365 needs OAuth — this sender cannot authenticate</span>`
-                : ""
-            }
-            <span>Timezone <b>${esc(sender.timezone || "UTC")}</b></span>
+            <span>DKIM <b>${esc(sender.dkim_selector || "auto")}</b></span>
             <span>Caps <b>${esc(caps.join(" · ") || "unlimited")}</b></span>
+            <span>Timezone <b>${esc(sender.timezone || "UTC")}</b></span>
             ${
-              sender.imap_enabled
-                ? `<span>IMAP <b>${
-                    sender.last_imap_error
-                      ? esc(sender.last_imap_error)
-                      : `checked ${esc(timeAgo(sender.last_imap_checked_at))}`
-                  }</b></span>`
-                : ""
+              sender.brand ? `<span>Brand <b>${esc(sender.brand)}</b></span>` : ""
             }
-            ${
-              warmupActive
-                ? `<span>Warm-up <b>${Number(sender.warmup_days_remaining || 0)} day(s) left</b></span>`
-                : ""
-            }
-            ${sender.brand ? `<span>Brand <b>${esc(sender.brand)}</b></span>` : ""}
           </div>
         </article>`;
     })
     .join("");
 }
+
+function showSenderDetailTab(tab) {
+  state.senderTab = tab;
+  document.querySelectorAll("[data-sender-tab]").forEach((button) => {
+    const active = button.dataset.senderTab === tab;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-selected", String(active));
+  });
+  ["overview", "auth", "imap", "limits"].forEach((name) => {
+    const panel = $(`sender-tab-${name}`);
+    if (panel) panel.classList.toggle("hidden", name !== tab);
+  });
+}
+
+function renderSenderDetail(sender) {
+  state.detailSender = sender;
+  const tracking = senderTracking(sender);
+  $("sender-detail-name").textContent = sender.email || "Sender";
+  const chip = $("sender-detail-tracking");
+  chip.className = `health-chip ${tracking.state}`;
+  chip.textContent = tracking.label;
+  chip.title = sender.last_imap_error
+    ? sender.last_imap_error
+    : sender.last_imap_checked_at
+      ? `Checked ${timeAgo(sender.last_imap_checked_at)}`
+      : "IMAP tracking is not enabled.";
+  $("sender-detail-sub").textContent = `${sender.name || "No display name"} · ${
+    sender.host
+  }:${sender.port} ${sender.security}`;
+
+  const effectiveDaily = Number(sender.effective_daily_cap ?? sender.daily_limit ?? 0);
+  const caps = [
+    Number(sender.hourly_limit || 0) > 0 ? `${sender.hourly_limit}/hr` : "Hourly unlimited",
+    effectiveDaily > 0 ? `${effectiveDaily}/day` : "Daily unlimited",
+  ].join(" · ");
+  const imapDetail = !sender.imap_enabled
+    ? "Not enabled. Replies are not tracked for this sender."
+    : sender.last_imap_error
+      ? `${sender.last_imap_error}`
+      : `Last checked ${timeAgo(sender.last_imap_checked_at)}.`;
+
+  $("sender-overview-body").innerHTML = `
+    <div class="sender-overview-grid">
+      <div><span class="meta-label">From email</span><b>${esc(sender.email)}</b></div>
+      <div><span class="meta-label">Provider</span><b>${esc(sender.provider)}</b></div>
+      <div><span class="meta-label">SMTP host</span><b>${esc(sender.host)}:${esc(sender.port)} ${esc(
+        sender.security
+      )}</b></div>
+      <div><span class="meta-label">SMTP username</span><b>${esc(sender.username || sender.email)}</b></div>
+      <div><span class="meta-label">Display name</span><b>${esc(sender.name || "—")}</b></div>
+      <div><span class="meta-label">Timezone</span><b>${esc(sender.timezone || "UTC")}</b></div>
+      <div><span class="meta-label">Caps</span><b>${esc(caps)}</b></div>
+      <div><span class="meta-label">Brand</span><b>${esc(sender.brand || "—")}</b></div>
+      <div class="sender-overview-wide">
+        <span class="meta-label">IMAP tracking</span>
+        <b>${trackingChip(sender)} <span class="muted small">${esc(imapDetail)}</span></b>
+      </div>
+      ${
+        sender.provider === "outlook"
+          ? `<div class="sender-overview-wide"><span class="meta-label">Warning</span><b>Microsoft 365 needs OAuth — this sender cannot authenticate with a password.</b></div>`
+          : ""
+      }
+    </div>`;
+
+  $("sd-dkim").value = sender.dkim_selector || "";
+  $("sd-spf").value = sender.spf_include || "";
+  $("sd-dmarc").value = sender.dmarc_policy || "none";
+  $("sd-imap-host").value = sender.imap_host || "";
+  $("sd-imap-port").value = sender.imap_port || "";
+  $("sd-imap-security").value = sender.imap_security || "";
+  $("sd-imap-username").value = sender.imap_username || "";
+  $("sd-imap-enabled").checked = Boolean(sender.imap_enabled);
+  $("sd-hourly").value = sender.hourly_limit || 0;
+  $("sd-daily").value = sender.daily_limit || 0;
+  $("sd-warmup-disabled").checked = Boolean(sender.warmup_disabled);
+  $("sd-warmup-note").textContent = sender.warmup_active
+    ? `Warm-up is active with about ${Number(sender.warmup_days_remaining || 0)} day(s) left.`
+    : "Warm-up is not limiting this sender right now.";
+  $("sd-imap-result").classList.add("hidden");
+}
+
+async function openSenderDetail(senderId) {
+  state.detailSenderId = senderId;
+  state.senderTab = "overview";
+  showPage("sender-detail");
+  $("sender-overview-body").innerHTML = '<p class="muted small">Loading sender…</p>';
+  try {
+    const sender = await api(`/api/senders/${encodeURIComponent(senderId)}`);
+    renderSenderDetail(sender);
+    showSenderDetailTab("overview");
+  } catch (error) {
+    notify(error.message, "error");
+    showPage("senders");
+  }
+}
+
+async function saveSenderSection(payload, button, message) {
+  const sender = state.detailSender;
+  if (!sender) return;
+  await withBusy(button, "Saving…", async () => {
+    try {
+      const updated = await api(`/api/senders/${encodeURIComponent(sender.id)}`, {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      });
+      renderSenderDetail(updated);
+      await refreshAll();
+      notify(message);
+    } catch (error) {
+      notify(error.message, "error");
+    }
+  });
+}
+
+function renderSenderImapTest(result) {
+  const box = $("sd-imap-result");
+  if (!box) return;
+  if (result.ok) {
+    box.textContent = `IMAP OK — ${Number(result.message_count || 0)} messages in the inbox.`;
+    box.className = "notice info";
+  } else {
+    const hint =
+      state.detailSender &&
+      state.detailSender.provider === "zoho" &&
+      result.error_kind === "auth"
+        ? ` ${ZOHO_IMAP_HINT}`
+        : "";
+    box.textContent = `${result.error || "IMAP test failed."}${hint}`;
+    box.className = "notice error";
+  }
+  box.classList.remove("hidden");
+}
+
+$("sender-detail-back").addEventListener("click", () => showPage("senders"));
+document.querySelectorAll("[data-sender-tab]").forEach((button) => {
+  button.addEventListener("click", () => showSenderDetailTab(button.dataset.senderTab));
+});
+$("sender-detail-edit").addEventListener("click", () => {
+  if (state.detailSender) openSenderModal(state.detailSender);
+});
+$("sender-detail-test").addEventListener("click", () => {
+  if (state.detailSender) openTestModal(state.detailSender);
+});
+$("sender-detail-delete").addEventListener("click", async (event) => {
+  const sender = state.detailSender;
+  if (!sender) return;
+  const confirmed = await confirmAction(
+    "Delete sender?",
+    `${sender.email} will be removed. Campaigns using it must be reassigned first.`,
+    "Delete"
+  );
+  if (!confirmed) return;
+  await withBusy(event.currentTarget, "Deleting…", async () => {
+    try {
+      await api(`/api/senders/${encodeURIComponent(sender.id)}`, { method: "DELETE" });
+      notify("Sender deleted.");
+      showPage("senders");
+      await refreshAll();
+    } catch (error) {
+      notify(error.message, "error");
+    }
+  });
+});
+$("sd-save-auth").addEventListener("click", (event) =>
+  saveSenderSection(
+    {
+      dkim_selector: $("sd-dkim").value.trim(),
+      spf_include: $("sd-spf").value.trim(),
+      dmarc_policy: $("sd-dmarc").value,
+    },
+    event.currentTarget,
+    "Authentication settings saved."
+  )
+);
+$("sd-imap-save").addEventListener("click", (event) =>
+  saveSenderSection(
+    {
+      imap_host: $("sd-imap-host").value.trim(),
+      imap_port: Number($("sd-imap-port").value) || 0,
+      imap_security: $("sd-imap-security").value,
+      imap_username: $("sd-imap-username").value.trim(),
+      imap_enabled: $("sd-imap-enabled").checked,
+    },
+    event.currentTarget,
+    "IMAP settings saved."
+  )
+);
+$("sd-save-limits").addEventListener("click", (event) => {
+  const hourly = Number($("sd-hourly").value);
+  const daily = Number($("sd-daily").value);
+  if (!Number.isInteger(hourly) || hourly < 0 || hourly > 100) {
+    notify("Hourly cap must be a whole number from 0 to 100.", "error");
+    return;
+  }
+  if (!Number.isInteger(daily) || daily < 0 || daily > 1000) {
+    notify("Daily cap must be a whole number from 0 to 1000.", "error");
+    return;
+  }
+  saveSenderSection(
+    {
+      hourly_limit: hourly,
+      daily_limit: daily,
+      warmup_disabled: $("sd-warmup-disabled").checked,
+    },
+    event.currentTarget,
+    "Sender limits saved."
+  );
+});
+$("sd-dns-check").addEventListener("click", async (event) => {
+  const sender = state.detailSender;
+  if (!sender) return;
+  const container = $("sd-dns-result");
+  container.innerHTML = '<p class="muted small">Checking DNS…</p>';
+  await withBusy(event.currentTarget, "Checking…", async () => {
+    try {
+      const data = await api(`/api/senders/${encodeURIComponent(sender.id)}/deliverability`);
+      container.innerHTML = dnsHtml(data);
+    } catch (error) {
+      container.innerHTML = `<div class="notice error">${esc(error.message)}</div>`;
+    }
+  });
+});
+$("sd-imap-test").addEventListener("click", async (event) => {
+  const sender = state.detailSender;
+  if (!sender) return;
+  const box = $("sd-imap-result");
+  box.textContent = "Testing IMAP…";
+  box.className = "notice info";
+  box.classList.remove("hidden");
+  await withBusy(event.currentTarget, "Testing…", async () => {
+    try {
+      renderSenderImapTest(
+        await api(`/api/senders/${encodeURIComponent(sender.id)}/imap-test`, { method: "POST" })
+      );
+    } catch (error) {
+      renderSenderImapTest({ ok: false, error: error.message });
+    }
+  });
+});
 
 function openSenderModal(sender = null) {
   state.editing.sender = sender;
@@ -1628,6 +1909,8 @@ $("sender-provider").addEventListener("change", (event) => {
 });
 
 $("sender-list").addEventListener("click", async (event) => {
+  const details = event.target.closest("button[data-act=\"details\"]");
+  if (details) return openSenderDetail(details.dataset.id);
   const button = event.target.closest("button[data-act]");
   if (!button) return;
   const sender = state.senders.find((item) => item.id === button.dataset.id);
@@ -1803,41 +2086,33 @@ function reportTile(label, value) {
   return `<div class="report-tile"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`;
 }
 
-function showReportTab(tab) {
-  document.querySelectorAll("[data-report-tab]").forEach((button) => {
-    const active = button.dataset.reportTab === tab;
+function showCampaignDetailTab(tab) {
+  state.detailTab = tab;
+  document.querySelectorAll("[data-detail-tab]").forEach((button) => {
+    const active = button.dataset.detailTab === tab;
     button.classList.toggle("active", active);
     button.setAttribute("aria-selected", String(active));
   });
-  $("report-body").classList.toggle("hidden", tab !== "report");
-  $("report-settings").classList.toggle("hidden", tab !== "settings");
-  $("report-sync-button").classList.toggle("hidden", tab !== "report");
-  $("report-toggle-button").classList.toggle("hidden", tab !== "report");
+  ["queue", "report", "settings"].forEach((name) => {
+    const panel = $(`campaign-detail-${name}`);
+    if (panel) panel.classList.toggle("hidden", name !== tab);
+  });
 }
 
-document.querySelectorAll("[data-report-tab]").forEach((button) => {
-  button.addEventListener("click", () => showReportTab(button.dataset.reportTab));
-});
+function queueFilterMatch(recipient, filter) {
+  if (filter === "replied") return recipient.status === "replied";
+  if (filter === "bounced") return recipient.status === "bounced";
+  if (filter === "awaiting") return recipient.status === "awaiting_followup";
+  if (filter === "deduped") return recipient.status === "deduped";
+  if (filter === "queued") return ["queued", "scheduled", "sending"].includes(recipient.status);
+  if (filter === "failed") return recipient.status === "failed";
+  return true;
+}
 
-function renderReport(report) {
-  const campaign = report.campaign || {};
-  const counts = report.counts || {};
-  const delivery = report.deliverability || {};
-  $("report-modal-title").textContent = campaign.name || "Campaign report";
-  $("report-subtitle").textContent = `${campaign.sender_email || "No sender"} · ${
-    campaign.template_name || "No template"
-  } · ${campaign.timezone || "UTC"}`;
-
+function renderRecipientRows(report) {
   const filter = state.reportFilter || "all";
-  const filterMatch = (recipient) => {
-    if (filter === "replied") return recipient.status === "replied";
-    if (filter === "bounced") return recipient.status === "bounced";
-    if (filter === "deduped") return recipient.status === "deduped";
-    if (filter === "awaiting") return recipient.status === "awaiting_followup";
-    return true;
-  };
-  const recipients = (report.recipients || [])
-    .filter(filterMatch)
+  const rows = (report.recipients || [])
+    .filter((recipient) => queueFilterMatch(recipient, filter))
     .map((recipient) => {
       const options = [
         "sent",
@@ -1860,12 +2135,9 @@ function renderReport(report) {
       const replyTitle =
         recipient.status === "replied"
           ? `${recipient.reply_kind === "auto_reply" ? "Auto-reply" : "Human reply"}${
-              recipient.reply_snippet
-                ? ` — ${String(recipient.reply_snippet).slice(0, 200)}`
-                : ""
+              recipient.reply_snippet ? ` — ${String(recipient.reply_snippet).slice(0, 200)}` : ""
             }`
           : recipient.sequence_stop_reason || "";
-      // A deduplicated row was never sent: show who pitched it and when.
       const dedupState =
         recipient.deduped_by_status && recipient.deduped_by_status !== "sent"
           ? ` (${String(recipient.deduped_by_status).replace(/_/g, " ")})`
@@ -1885,13 +2157,58 @@ function renderReport(report) {
         <td>${Number(recipient.followup_step || 0)}</td>
         <td class="muted small">${esc(fmtDate(recipient.next_followup_at))}</td>
         <td><select data-recipient="${esc(recipient.id)}" aria-label="Update status">${options}</select></td>
-        <td class="muted small">${esc(
-          recipient.error || recipient.sequence_stop_reason || "—"
-        )}</td>
         <td class="muted small">${esc(fmtDate(recipient.updated_at))}</td>
       </tr>`;
     })
     .join("");
+  $("campaign-detail-queue-body").innerHTML =
+    rows || `<tr><td colspan="7" class="muted">No recipients match this filter.</td></tr>`;
+}
+
+function renderCampaignDetail(report) {
+  const campaign = report.campaign || {};
+  const counts = report.counts || {};
+  state.report = report;
+
+  $("campaign-detail-name").textContent = campaign.name || "Campaign";
+  $("campaign-detail-status").innerHTML = statusChip(campaign.status);
+  $("campaign-detail-sub").textContent = `${campaign.sender_email || "No sender"} · ${
+    campaign.template_name || "No template"
+  } · ${campaign.timezone || "UTC"}`;
+
+  const chips = [
+    ["Total", counts.total],
+    ["Sent", counts.sent],
+    ["Replied", counts.replied],
+    ["Awaiting", counts.pending_followup ?? counts.awaiting_followup],
+    ["Bounced", counts.bounced],
+    ["Queued", Number(counts.queued || 0) + Number(counts.scheduled || 0)],
+    ["Deduplicated", counts.deduped],
+  ];
+  $("campaign-detail-counts").innerHTML = chips
+    .map(
+      ([label, value]) =>
+        `<span class="count-pill"><b>${Number(value || 0).toLocaleString()}</b>${esc(label)}</span>`
+    )
+    .join("");
+
+  document.querySelectorAll("[data-queue-filter]").forEach((button) => {
+    const active = button.dataset.queueFilter === (state.reportFilter || "all");
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+  renderRecipientRows(report);
+
+  const delivery = report.deliverability || {};
+  $("campaign-detail-tiles").innerHTML = `
+    ${reportTile("Sent", counts.sent ?? 0)}
+    ${reportTile("Replied", counts.replied ?? 0)}
+    ${reportTile("Bounced", counts.bounced ?? 0)}
+    ${reportTile("Deduplicated", counts.deduped ?? 0)}
+    ${reportTile("Total recipients", counts.total ?? 0)}
+    ${reportTile("Queued", Number(counts.queued || 0) + Number(counts.scheduled || 0))}
+    ${reportTile("Inboxed", counts.inboxed ?? 0)}
+    ${reportTile("Bounce rate", `${delivery.bounce_rate ?? 0}%`)}`;
 
   const events = (report.events || [])
     .map(
@@ -1900,60 +2217,9 @@ function renderReport(report) {
         <span class="muted small">${esc(event.email || "")}</span></div>`
     )
     .join("");
+  $("campaign-detail-events").innerHTML = events || `<p class="muted small">No events yet.</p>`;
 
-  $("report-body").innerHTML = `
-    <div class="report-summary">
-      ${reportTile("Total", counts.total ?? 0)}
-      ${reportTile("Sent", counts.sent ?? 0)}
-      ${reportTile(
-        "Replied",
-        `${counts.replied ?? 0} (${
-          Number(counts.fully_sent || 0) > 0
-            ? ((Number(counts.replied || 0) / Number(counts.fully_sent)) * 100).toFixed(1)
-            : "0.0"
-        }%)`
-      )}
-      ${reportTile("Pending follow-up", counts.pending_followup ?? counts.awaiting_followup ?? 0)}
-      ${reportTile("Queued", (counts.queued ?? 0) + (counts.scheduled ?? 0))}
-      ${reportTile("Bounced", counts.bounced ?? 0)}
-      ${reportTile("Deduplicated", counts.deduped ?? 0)}
-      ${reportTile("Inboxed", counts.inboxed ?? 0)}
-      ${reportTile("Spam alerts", counts.spam_alert ?? 0)}
-      ${reportTile("Failed", counts.failed ?? 0)}
-      ${counts.stale ? reportTile("Awaiting confirmation", counts.stale) : ""}
-      ${reportTile("Bounce rate", `${delivery.bounce_rate ?? 0}%`)}
-    </div>
-    <div class="report-section">
-      <h4>Recipients</h4>
-      <div class="report-filters" role="group" aria-label="Filter recipients">
-        ${[
-          ["all", "All"],
-          ["replied", "Replied"],
-          ["bounced", "Bounced"],
-          ["deduped", "Deduplicated"],
-          ["awaiting", "Awaiting follow-up"],
-        ]
-          .map(
-            ([key, label]) =>
-              `<button type="button" class="filter-chip${
-                filter === key ? " active" : ""
-              }" data-report-filter="${key}" aria-pressed="${filter === key}">${label}</button>`
-          )
-          .join("")}
-      </div>
-      <div class="table-scroll">
-        <table class="recipient-table">
-          <thead><tr><th>Email</th><th>Lead</th><th>Status</th><th>Step</th><th>Next follow-up</th><th>Set status</th><th>Last error</th><th>Updated</th></tr></thead>
-          <tbody>${recipients || `<tr><td colspan="8" class="muted">No recipients yet. Sync the sheet.</td></tr>`}</tbody>
-        </table>
-      </div>
-    </div>
-    <div class="report-section">
-      <h4>Recent events</h4>
-      <div class="event-list">${events || `<p class="muted small">No events yet.</p>`}</div>
-    </div>`;
-
-  const toggle = $("report-toggle-button");
+  const toggle = $("campaign-detail-toggle");
   if (campaign.status === "running") {
     toggle.textContent = "Pause";
     toggle.dataset.mode = "pause";
@@ -1972,53 +2238,35 @@ function renderReport(report) {
     campaign.template_id || ""
   );
   setFormError("settings-form-error", "");
-  showReportTab("report");
+  showCampaignDetailTab(state.detailTab || "queue");
 }
 
-$("report-body").addEventListener("click", (event) => {
-  const button = event.target.closest("[data-report-filter]");
-  if (!button || !state.report) return;
-  state.reportFilter = button.dataset.reportFilter;
-  renderReport(state.report);
-});
-
-async function openReport(campaignId) {
+async function openCampaignDetail(campaignId) {
+  state.detailCampaignId = campaignId;
+  state.detailTab = "queue";
   state.reportFilter = "all";
-  openModal("report-modal");
-  $("report-body").innerHTML = `<p class="muted">Loading report…</p>`;
+  showPage("campaign-detail");
+  $("campaign-detail-name").textContent = "Loading…";
+  $("campaign-detail-status").innerHTML = "";
+  $("campaign-detail-sub").textContent = "";
+  $("campaign-detail-queue-body").innerHTML =
+    '<tr><td colspan="7" class="muted">Loading recipients…</td></tr>';
   try {
     const report = await api(`/api/campaigns/${encodeURIComponent(campaignId)}?limit=300`);
-    state.report = report;
-    renderReport(report);
+    renderCampaignDetail(report);
   } catch (error) {
-    $("report-body").innerHTML = `<div class="notice error">${esc(error.message)}</div>`;
+    $("campaign-detail-queue-body").innerHTML =
+      `<tr><td colspan="7" class="muted">${esc(error.message)}</td></tr>`;
+    notify(error.message, "error");
   }
 }
 
-$("report-sync-button").addEventListener("click", async (event) => {
+async function toggleCampaignFromDetail(button) {
   const report = state.report;
   if (!report) return;
   const campaign = report.campaign;
-  await withBusy(event.currentTarget, "Syncing…", async () => {
-    try {
-      const result = await api(`/api/campaigns/${encodeURIComponent(campaign.id)}/sync`, {
-        method: "POST",
-      });
-      notify(`Synced ${Number(result.added || 0)} new leads.`);
-      await loadOverview();
-      await openReport(campaign.id);
-    } catch (error) {
-      notify(error.message, "error");
-    }
-  });
-});
-
-$("report-toggle-button").addEventListener("click", async (event) => {
-  const report = state.report;
-  if (!report) return;
-  const campaign = report.campaign;
-  const mode = event.currentTarget.dataset.mode;
-  await withBusy(event.currentTarget, "Working…", async () => {
+  const mode = button.dataset.mode;
+  await withBusy(button, "Working…", async () => {
     try {
       if (mode === "start") {
         await startCampaign(campaign);
@@ -2031,13 +2279,64 @@ $("report-toggle-button").addEventListener("click", async (event) => {
         });
         notify("Campaign requeued.");
       }
-      await loadOverview();
-      await openReport(campaign.id);
+      await refreshAll();
+      await openCampaignDetail(campaign.id);
+    } catch (error) {
+      notify(error.message, "error");
+    }
+  });
+}
+
+$("campaign-detail-back").addEventListener("click", () => showPage("campaigns"));
+document.querySelectorAll("[data-detail-tab]").forEach((button) => {
+  button.addEventListener("click", () => showCampaignDetailTab(button.dataset.detailTab));
+});
+$("campaign-detail-filters").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-queue-filter]");
+  if (!button || !state.report) return;
+  state.reportFilter = button.dataset.queueFilter;
+  renderCampaignDetail(state.report);
+});
+$("campaign-detail-queue-body").addEventListener("change", async (event) => {
+  const select = event.target.closest("select[data-recipient]");
+  if (!select || !state.report) return;
+  const campaignId = state.report.campaign.id;
+  try {
+    await api(
+      `/api/campaigns/${encodeURIComponent(campaignId)}/recipients/${encodeURIComponent(
+        select.dataset.recipient
+      )}/status`,
+      { method: "POST", body: JSON.stringify({ status: select.value }) }
+    );
+    notify("Recipient status updated.");
+    await refreshAll();
+    await openCampaignDetail(campaignId);
+  } catch (error) {
+    notify(error.message, "error");
+  }
+});
+$("campaign-detail-sync").addEventListener("click", async (event) => {
+  const campaign = state.report && state.report.campaign;
+  if (!campaign) return;
+  await withBusy(event.currentTarget, "Syncing…", async () => {
+    try {
+      const result = await api(`/api/campaigns/${encodeURIComponent(campaign.id)}/sync`, {
+        method: "POST",
+      });
+      notify(`Synced ${Number(result.added || 0)} new leads.`);
+      await refreshAll();
+      await openCampaignDetail(campaign.id);
     } catch (error) {
       notify(error.message, "error");
     }
   });
 });
+$("campaign-detail-edit").addEventListener("click", () => {
+  if (state.report && state.report.campaign) openCampaignModal(state.report.campaign);
+});
+$("campaign-detail-toggle").addEventListener("click", (event) =>
+  toggleCampaignFromDetail(event.currentTarget)
+);
 
 $("save-followups-button").addEventListener("click", async (event) => {
   const report = state.report;
@@ -2055,32 +2354,13 @@ $("save-followups-button").addEventListener("click", async (event) => {
         }),
       });
       notify("Follow-ups saved.");
-      await loadOverview();
-      await openReport(report.campaign.id);
-      showReportTab("settings");
+      await refreshAll();
+      await openCampaignDetail(report.campaign.id);
+      showCampaignDetailTab("settings");
     } catch (error) {
       setFormError("settings-form-error", error.message);
     }
   });
-});
-
-$("report-body").addEventListener("change", async (event) => {
-  const select = event.target.closest("select[data-recipient]");
-  if (!select || !state.report) return;
-  const campaignId = state.report.campaign.id;
-  try {
-    await api(
-      `/api/campaigns/${encodeURIComponent(campaignId)}/recipients/${encodeURIComponent(
-        select.dataset.recipient
-      )}/status`,
-      { method: "POST", body: JSON.stringify({ status: select.value }) }
-    );
-    notify("Recipient status updated.");
-    await loadOverview();
-    await openReport(campaignId);
-  } catch (error) {
-    notify(error.message, "error");
-  }
 });
 
 /* ------------------------------------------------------------------ */
@@ -2097,7 +2377,7 @@ function dnsCheckRow(label, check) {
   </div>`;
 }
 
-function renderDns(data) {
+function dnsHtml(data) {
   const setup = data.setup || {};
   const setupRows = Object.entries(setup)
     .map(
@@ -2112,11 +2392,7 @@ function renderDns(data) {
     )
     .join("");
   const tips = (data.tips || []).map((tip) => `<li>${esc(tip)}</li>`).join("");
-
-  $("dns-subtitle").textContent = `${data.domain || "Domain"} · ${
-    data.authenticated ? "authenticated" : "needs attention"
-  }`;
-  $("dns-body").innerHTML = `
+  return `
     <div class="dns-grid">
       ${dnsCheckRow("SPF", data.spf)}
       ${dnsCheckRow("DKIM", data.dkim)}
@@ -2124,6 +2400,13 @@ function renderDns(data) {
     </div>
     <div class="report-section"><h4>Recommended records</h4><div class="dns-grid">${setupRows}</div></div>
     <div class="report-section"><h4>Notes</h4><ul class="dns-tips">${tips}</ul></div>`;
+}
+
+function renderDns(data) {
+  $("dns-subtitle").textContent = `${data.domain || "Domain"} · ${
+    data.authenticated ? "authenticated" : "needs attention"
+  }`;
+  $("dns-body").innerHTML = dnsHtml(data);
 }
 
 async function openDns(senderId, initialData = null) {
@@ -2231,6 +2514,8 @@ document.querySelectorAll(".modal-backdrop").forEach((backdrop) => {
 });
 
 $("new-campaign-button").addEventListener("click", () => openCampaignModal());
+const quickNewCampaign = $("quick-new-campaign");
+if (quickNewCampaign) quickNewCampaign.addEventListener("click", () => openCampaignModal());
 $("new-template-button").addEventListener("click", () => openTemplateModal());
 $("new-sender-button").addEventListener("click", () => openSenderModal());
 $("new-brand-button").addEventListener("click", () => openBrandModal());
@@ -2310,22 +2595,28 @@ if (catchupToggle) {
   });
 }
 
+async function runCatchup(button) {
+  await withBusy(button, "Waking…", async () => {
+    const result = await api("/api/queue/wake", { method: "POST" });
+    renderCatchupStatus(result);
+    notify(
+      !result.serverless_catchup_enabled
+        ? "Wake-up catch-up is disabled in Settings."
+        : result.dispatch
+          ? "Catch-up ran. Overdue emails were processed."
+          : "A catch-up already ran in the last minute."
+    );
+    await refreshAll();
+  });
+}
+
 const forceCatchupButton = $("force-catchup-button");
 if (forceCatchupButton) {
-  forceCatchupButton.addEventListener("click", async (event) => {
-    await withBusy(event.currentTarget, "Waking…", async () => {
-      const result = await api("/api/queue/wake", { method: "POST" });
-      renderCatchupStatus(result);
-      notify(
-        !result.serverless_catchup_enabled
-          ? "Wake-up catch-up is disabled in Settings."
-          : result.dispatch
-            ? "Catch-up ran. Overdue emails were processed."
-            : "A catch-up already ran in the last minute."
-      );
-      await refreshAll();
-    });
-  });
+  forceCatchupButton.addEventListener("click", (event) => runCatchup(event.currentTarget));
+}
+const quickCatchup = $("quick-force-catchup");
+if (quickCatchup) {
+  quickCatchup.addEventListener("click", (event) => runCatchup(event.currentTarget));
 }
 
 async function initAuth() {
@@ -2348,6 +2639,9 @@ async function initAuth() {
   }
 }
 
+const initialPage = new URLSearchParams(window.location.search).get("page") || "dashboard";
+showPage(initialPage);
+
 fillHourSelects();
 renderMapping();
 initAuth().finally(async () => {
@@ -2359,29 +2653,33 @@ initAuth().finally(async () => {
   // Opening the console is the wake signal for a sleeping serverless app.
   await loadCatchupSettings();
   await wakeServer();
+  const requested = new URLSearchParams(window.location.search).get("page");
+  showPage(requested || "dashboard");
 });
 
 /* ------------------------------------------------------------------ */
 /* Page swap (6 top-level pages)                                      */
 /* ------------------------------------------------------------------ */
 
-document.querySelectorAll("[data-page]").forEach((button) => {
-  button.addEventListener("click", () => {
-    const page = button.dataset.page;
-    document.querySelectorAll(".tab-panel").forEach((panel) => {
-      panel.classList.toggle("hidden", panel.id !== `page-${page}`);
-    });
-    document.querySelectorAll("[data-page]").forEach((item) => {
-      const active = item === button;
-      item.classList.toggle("active", active);
-      item.setAttribute("aria-selected", String(active));
-    });
-    if (page === "contacts" && state.contactsTotal === null) {
-      loadContactsPage(0, { refreshTotal: true }).catch((error) =>
-        notify(error.message || "Could not load contacts.", "error")
-      );
-    }
+function showPage(page) {
+  const navPage = page === "campaign-detail" ? "campaigns" : page === "sender-detail" ? "senders" : page;
+  document.querySelectorAll(".tab-panel").forEach((panel) => {
+    panel.classList.toggle("hidden", panel.id !== `page-${page}`);
   });
+  document.querySelectorAll("[data-page]").forEach((item) => {
+    const active = item.dataset.page === navPage;
+    if (item.classList.contains("tab")) item.classList.toggle("active", active);
+    item.setAttribute("aria-selected", String(active));
+  });
+  if (page === "contacts" && state.contactsTotal === null) {
+    loadContactsPage(0, { refreshTotal: true }).catch((error) =>
+      notify(error.message || "Could not load contacts.", "error")
+    );
+  }
+}
+
+document.querySelectorAll("[data-page]").forEach((button) => {
+  button.addEventListener("click", () => showPage(button.dataset.page));
 });
 
 /* ------------------------------------------------------------------ */

@@ -772,6 +772,12 @@ def _window_start(campaign: dict[str, Any], moment: datetime) -> datetime:
 
 
 def _next_send_time(campaign: dict[str, Any], base: datetime) -> datetime:
+    # An overdue base (for example after a serverless sleep) must not push the
+    # send further into the future. Clamp it to now so the window check below
+    # decides whether the message can go out immediately.
+    now = _now()
+    if base < now:
+        base = now
     low = float(campaign.get("delay_min_minutes", 4))
     high = float(campaign.get("delay_max_minutes", 12))
     delay = random.uniform(low, high)
@@ -1204,6 +1210,8 @@ def claim_due(per_campaign: int = 1) -> list[dict[str, Any]]:
                 for recipient in recipients
                 if recipient.get("status") == "scheduled"
             ]
+            # Past-due rows are due, not deferred: the working-window check
+            # above already guarantees the queue is open right now.
             due = [
                 recipient
                 for recipient in scheduled

@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="icon" type="image/svg+xml" href="/frontend/favicon.svg">
-  <link rel="stylesheet" href="/frontend/styles.css?v=20261120-logo-static">
+  <link rel="stylesheet" href="/frontend/styles.css?v=20261216-mega-hci-overhaul">
 </head>
 <body>
   <div class="page">
@@ -25,8 +25,14 @@
           <small>Outreach control room</small>
         </span>
       </a>
+      <nav class="topnav" aria-label="Workspace pages">
+        <a href="/campaigns?page=dashboard">Dashboard</a>
+        <a href="/campaigns?page=campaigns">Campaigns</a>
+        <a href="/campaigns?page=senders">Senders</a>
+        <a href="/campaigns?page=templates">Templates</a>
+        <a href="/campaigns?page=settings">Settings</a>
+      </nav>
       <div class="topbar-actions">
-        <a href="/campaigns" class="btn btn-ghost btn-sm">Campaigns</a>
         <div class="smtp-switch" title="Select SMTP provider">
           <label class="sr-only" for="global-smtp-provider">SMTP provider</label>
           <select id="global-smtp-provider" class="select-compact">
@@ -98,13 +104,9 @@
         <div id="pitch-section" class="tab-panel">
           <form id="pitch-form" class="form">
             <div id="contact-detail-notice" class="notice hidden" role="status" aria-live="polite"></div>
-            <nav class="section-bar" role="tablist" aria-label="Pitch details">
-              <button type="button" id="pitch-tab-recipient" class="tab active" data-pitch-section="recipient" role="tab" aria-selected="true" aria-controls="pitch-panel-recipient">Recipient &amp; offer</button>
-              <button type="button" id="pitch-tab-sending" class="tab" data-pitch-section="sending" role="tab" aria-selected="false" aria-controls="pitch-panel-sending">Sending account</button>
-              <button type="button" id="pitch-tab-documents" class="tab" data-pitch-section="documents" role="tab" aria-selected="false" aria-controls="pitch-panel-documents">Reference documents</button>
-            </nav>
+            <p class="pitch-step muted small">Step 1 — Who and what. Step 2 — Generate the preview. Sending options and reference files are optional.</p>
 
-            <section id="pitch-panel-recipient" class="form-section pitch-panel" role="tabpanel" aria-labelledby="pitch-tab-recipient">
+            <section id="pitch-panel-recipient" class="form-section pitch-panel">
               <div class="section-title">
                 <h3>Recipient &amp; offer</h3>
                 <p>Fields marked <span class="req">*</span> are required.</p>
@@ -143,11 +145,12 @@
               </label>
             </section>
 
-            <section id="pitch-panel-sending" class="form-section pitch-panel hidden" role="tabpanel" aria-labelledby="pitch-tab-sending">
-              <div class="section-title">
-                <h3>Sending account</h3>
-                <p>Choose which mailbox to send from (overrides .env for this send).</p>
-              </div>
+            <details id="pitch-panel-sending" class="form-section pitch-panel">
+              <summary class="section-title">
+                <h3>Sending account <span class="optional">(optional)</span></h3>
+                <p>Choose which mailbox to send from. Defaults to .env.</p>
+              </summary>
+              <div class="details-body">
               <div class="grid grid-2">
                 <label>SMTP provider
                   <select id="pitch-smtp-provider">
@@ -171,13 +174,15 @@
                 <p class="muted small">Defaults come from your .env. Use app passwords if 2FA is enabled.</p>
                 <button type="button" id="check-deliverability-btn" class="btn btn-ghost btn-sm">Check DNS authentication</button>
               </div>
-            </section>
-
-            <section id="pitch-panel-documents" class="form-section pitch-panel hidden" role="tabpanel" aria-labelledby="pitch-tab-documents">
-              <div class="section-title">
-                <h3>Reference documents</h3>
-                <p>Upload a CV, bio, or company brief. The AI reads the text and grounds the pitch in it.</p>
               </div>
+            </details>
+
+            <details id="pitch-panel-documents" class="form-section pitch-panel">
+              <summary class="section-title">
+                <h3>Reference documents <span class="optional">(optional)</span></h3>
+                <p>Upload a CV, bio, or company brief so the AI can ground the pitch.</p>
+              </summary>
+              <div class="details-body">
               <div class="docs-grid">
                 <div class="doc-group">
                   <div class="doc-group-head">
@@ -207,7 +212,8 @@
                 </div>
               </div>
               <p class="muted small">PDF, DOCX, TXT, or MD · max 5 MB each · up to 10 per profile. Scanned images are not supported.</p>
-            </section>
+              </div>
+            </details>
 
             <div class="form-footer">
               <div class="secondary-actions">
@@ -392,6 +398,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/frontend/app.js?v=20261204-t8-friendly-errors"></script>
+  <script src="/frontend/app.js?v=20261216-mega-hci-overhaul"></script>
 </body>
 </html>

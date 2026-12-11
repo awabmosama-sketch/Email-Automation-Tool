@@ -130,6 +130,25 @@ def test_wake_endpoint_respects_settings_toggle(monkeypatch):
     assert state["last_catchup_tick"] == ""
 
 
+def test_overdue_email_sends_immediately_if_inside_window(monkeypatch):
+    """A past-due row is sent when the current time is inside the window.
+
+    Regression: scheduling used to push an overdue timestamp into the future,
+    so a queue wake at 2 PM never sent the email that was due yesterday.
+    """
+    now = datetime(2026, 6, 10, 14, 0, tzinfo=timezone.utc)  # 2 PM, inside window
+    state = _state(_iso(now - timedelta(days=1, hours=4)))
+    sent = _prepare(monkeypatch, state, now)
+
+    result = outreach.process_queue(max_sends=5)
+
+    assert result["processed"] == 1
+    assert sent == ["lead@example.com"]
+    recipient = state["recipients"][0]
+    assert recipient["status"] == "sent"
+    assert outreach._parse_dt(recipient["sent_at"]) == now
+
+
 def test_settings_route_round_trips_the_toggle(monkeypatch):
     state = _state(_iso(datetime(2026, 6, 10, 14, 0, tzinfo=timezone.utc)))
     _prepare(monkeypatch, state, datetime(2026, 6, 10, 14, 0, tzinfo=timezone.utc))
