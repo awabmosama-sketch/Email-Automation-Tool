@@ -164,13 +164,39 @@
 .status-chip.failed,
 .status-chip.bounced { color: var(--red); background: var(--red-soft); border-color: #f3c4bd; }
 .status-chip.sent,
-.status-chip.inboxed { color: var(--green); background: var(--green-soft); border-color: #c5e2d4; }
+.status-chip.inboxed,
+.status-chip.replied { color: var(--green); background: var(--green-soft); border-color: #c5e2d4; }
 .status-chip.spam_alert,
 .status-chip.awaiting_followup { color: var(--amber); background: var(--amber-soft); border-color: #f0dfae; }
 .status-chip.scheduled,
 .status-chip.queued,
 .status-chip.sending { color: #2d5f8a; background: #eef5fb; border-color: #cddfef; }
 .status-chip.skipped { color: var(--muted); }
+
+/* ---------- IMAP reply detection ---------- */
+.imap-block {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 8px;
+}
+.imap-block h5 {
+  margin: 0;
+  font: 500 10px var(--mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.imap-health {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+}
+.imap-error { color: var(--red); }
+.imap-ok { color: var(--green); }
+.imap-hint { color: var(--muted); font-size: 11px; line-height: 1.4; }
 
 /* ---------- Forms ---------- */
 .grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -368,6 +394,28 @@ label > textarea { width: 100%; }
   color: var(--muted);
 }
 .report-tile strong { font-size: 18px; }
+
+.report-filters {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.filter-chip {
+  border: 1px solid var(--line-strong);
+  background: #fff;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font: 500 10.5px var(--mono);
+  color: var(--muted);
+  cursor: pointer;
+}
+.filter-chip:hover { color: var(--ink); }
+.filter-chip.active {
+  color: var(--green);
+  background: var(--green-soft);
+  border-color: #bfdccd;
+}
 
 .report-section h4 {
   margin: 4px 0 8px;

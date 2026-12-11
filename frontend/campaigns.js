@@ -17,6 +17,11 @@ const SENDER_DEFAULTS = {
     spfInclude: "",
     hostPlaceholder: "smtp.yourdomain.com",
     portPlaceholder: "465 or 587",
+    imapHost: "",
+    imapPort: 0,
+    imapSecurity: "",
+    imapHostPlaceholder: "imap.yourdomain.com",
+    imapPortPlaceholder: "993",
     hint:
       "Sending from your own domain? Copy the host, port, and security mode from your mailbox host's SMTP settings " +
       "(usually smtp.yourdomain.com or mail.yourdomain.com), use the full mailbox address as the username, " +
@@ -29,6 +34,11 @@ const SENDER_DEFAULTS = {
     spfInclude: "include:zoho.com",
     hostPlaceholder: "smtp.zoho.com",
     portPlaceholder: "465",
+    imapHost: "imap.zoho.com",
+    imapPort: 993,
+    imapSecurity: "ssl",
+    imapHostPlaceholder: "imap.zoho.com",
+    imapPortPlaceholder: "993",
     hint:
       "Zoho: smtp.zoho.com on 465 with SSL (or 587 with STARTTLS). Use a Zoho App Password and " +
       "include:zoho.com as the SPF include.",
@@ -40,6 +50,11 @@ const SENDER_DEFAULTS = {
     spfInclude: "include:_spf.google.com",
     hostPlaceholder: "smtp.gmail.com",
     portPlaceholder: "465",
+    imapHost: "imap.gmail.com",
+    imapPort: 993,
+    imapSecurity: "ssl",
+    imapHostPlaceholder: "imap.gmail.com",
+    imapPortPlaceholder: "993",
     hint:
       "Gmail: smtp.gmail.com on 465 with SSL. Use a 16-character Google App Password; " +
       "the account needs 2-Step Verification enabled.",
@@ -63,6 +78,7 @@ const state = {
   mapping: {},
   preview: null,
   report: null,
+  reportFilter: "all",
   testSenderId: "",
   dnsSenderId: "",
   lastTemplateInput: null,
@@ -182,6 +198,50 @@ function fmtDate(value) {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+function timeAgo(value) {
+  if (!value) return "never";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "never";
+  const seconds = Math.max(0, Math.round((Date.now() - date.getTime()) / 1000));
+  if (seconds < 60) return "just now";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours} hr ago`;
+  const days = Math.round(hours / 24);
+  return `${days} day${days === 1 ? "" : "s"} ago`;
+}
+
+const ZOHO_IMAP_HINT =
+  "Zoho Free plan does not include IMAP access. Upgrade to Mail Lite, or switch " +
+  "this sender to a provider whose plan supports IMAP.";
+
+function imapPlanHint(sender) {
+  return sender?.provider === "zoho" && sender?.last_imap_error_kind === "auth"
+    ? ZOHO_IMAP_HINT
+    : "";
+}
+
+function renderSenderImapHealth(sender) {
+  const box = $("sender-imap-health");
+  if (!box) return;
+  if (!sender) {
+    box.innerHTML = `<span class="muted small">Save the sender, then test IMAP.</span>`;
+    return;
+  }
+  const parts = [
+    `<span class="muted small">Checked: ${esc(timeAgo(sender.last_imap_checked_at))}</span>`,
+  ];
+  if (sender.last_imap_error) {
+    parts.push(`<span class="imap-error">${esc(sender.last_imap_error)}</span>`);
+  } else if (sender.imap_enabled) {
+    parts.push(`<span class="imap-ok">No IMAP errors.</span>`);
+  }
+  const hint = imapPlanHint(sender);
+  if (hint) parts.push(`<span class="imap-hint">${esc(hint)}</span>`);
+  box.innerHTML = parts.join("");
 }
 
 function fillSelect(select, items, emptyLabel, labelFn, selected = "") {
@@ -1334,6 +1394,15 @@ function renderSenders() {
             <span>Timezone <b>${esc(sender.timezone || "UTC")}</b></span>
             <span>Caps <b>${esc(caps.join(" · ") || "unlimited")}</b></span>
             ${
+              sender.imap_enabled
+                ? `<span>IMAP <b>${
+                    sender.last_imap_error
+                      ? esc(sender.last_imap_error)
+                      : `checked ${esc(timeAgo(sender.last_imap_checked_at))}`
+                  }</b></span>`
+                : ""
+            }
+            ${
               warmupActive
                 ? `<span>Warm-up <b>${Number(sender.warmup_days_remaining || 0)} day(s) left</b></span>`
                 : ""
@@ -1384,6 +1453,12 @@ function openSenderModal(sender = null) {
   $("sender-hourly").value = sender?.hourly_limit || 0;
   $("sender-daily").value = sender?.daily_limit || 0;
   $("sender-warmup-disabled").checked = Boolean(sender?.warmup_disabled);
+  $("sender-imap-host").value = sender?.imap_host || "";
+  $("sender-imap-port").value = sender?.imap_port || "";
+  $("sender-imap-security").value = sender?.imap_security || "";
+  $("sender-imap-username").value = sender?.imap_username || "";
+  $("sender-imap-enabled").checked = Boolean(sender?.imap_enabled);
+  renderSenderImapHealth(sender);
   setFormError("sender-form-error", "");
   openModal("sender-modal");
 }
@@ -1396,13 +1471,16 @@ function applySenderProviderDefaults(provider) {
     ["sender-port", next.port, previous.port],
     ["sender-security", next.security, previous.security],
     ["sender-spf", next.spfInclude, previous.spfInclude],
+    ["sender-imap-host", next.imapHost, previous.imapHost],
+    ["sender-imap-port", next.imapPort, previous.imapPort],
+    ["sender-imap-security", next.imapSecurity, previous.imapSecurity],
   ];
   for (const [id, value, previousValue] of fields) {
     const input = $(id);
     // Only fill fields that are empty or still hold the previous provider's
     // default; custom hosts, ports, and SPF includes are left untouched.
     if (input.value.trim() === "" || input.value === String(previousValue)) {
-      input.value = value;
+      input.value = value === 0 ? "" : value;
     }
   }
   activeSenderProvider = provider;
@@ -1412,6 +1490,8 @@ function applySenderProviderHints(provider) {
   const preset = SENDER_DEFAULTS[provider] || SENDER_DEFAULTS.smtp;
   $("sender-host").placeholder = preset.hostPlaceholder;
   $("sender-port").placeholder = preset.portPlaceholder;
+  if ($("sender-imap-host")) $("sender-imap-host").placeholder = preset.imapHostPlaceholder;
+  if ($("sender-imap-port")) $("sender-imap-port").placeholder = preset.imapPortPlaceholder;
   const hint = $("sender-provider-hint");
   if (hint) hint.textContent = preset.hint;
 }
@@ -1468,6 +1548,11 @@ $("sender-form").addEventListener("submit", async (event) => {
     hourly_limit: Number($("sender-hourly").value) || 0,
     daily_limit: Number($("sender-daily").value) || 0,
     warmup_disabled: $("sender-warmup-disabled").checked,
+    imap_host: $("sender-imap-host").value.trim(),
+    imap_port: Number($("sender-imap-port").value) || 0,
+    imap_security: $("sender-imap-security").value,
+    imap_username: $("sender-imap-username").value.trim(),
+    imap_enabled: $("sender-imap-enabled").checked,
   };
   if (password) payload.password = password;
   if (!sender && !password) {
@@ -1617,13 +1702,22 @@ function renderReport(report) {
     campaign.template_name || "No template"
   } · ${campaign.timezone || "UTC"}`;
 
+  const filter = state.reportFilter || "all";
+  const filterMatch = (recipient) => {
+    if (filter === "replied") return recipient.status === "replied";
+    if (filter === "bounced") return recipient.status === "bounced";
+    if (filter === "awaiting") return recipient.status === "awaiting_followup";
+    return true;
+  };
   const recipients = (report.recipients || [])
+    .filter(filterMatch)
     .map((recipient) => {
       const options = [
         "sent",
         "inboxed",
         "spam_alert",
         "awaiting_followup",
+        "replied",
         "bounced",
         "failed",
         "skipped",
@@ -1636,12 +1730,20 @@ function renderReport(report) {
             )}</option>`
         )
         .join("");
+      const replyTitle =
+        recipient.status === "replied"
+          ? `${recipient.reply_kind === "auto_reply" ? "Auto-reply" : "Human reply"}${
+              recipient.reply_snippet
+                ? ` — ${String(recipient.reply_snippet).slice(0, 200)}`
+                : ""
+            }`
+          : recipient.sequence_stop_reason || "";
       return `<tr>
         <td class="email-cell">${esc(recipient.email)}</td>
         <td>${esc(recipient.first_name || "—")}<br><span class="muted small">${esc(
           recipient.company_name || ""
         )}</span></td>
-        <td title="${esc(recipient.sequence_stop_reason || "")}">${statusChip(recipient.status)}</td>
+        <td title="${esc(replyTitle)}">${statusChip(recipient.status)}</td>
         <td>${Number(recipient.followup_step || 0)}</td>
         <td class="muted small">${esc(fmtDate(recipient.next_followup_at))}</td>
         <td><select data-recipient="${esc(recipient.id)}" aria-label="Update status">${options}</select></td>
@@ -1665,6 +1767,14 @@ function renderReport(report) {
     <div class="report-summary">
       ${reportTile("Total", counts.total ?? 0)}
       ${reportTile("Sent", counts.sent ?? 0)}
+      ${reportTile(
+        "Replied",
+        `${counts.replied ?? 0} (${
+          Number(counts.fully_sent || 0) > 0
+            ? ((Number(counts.replied || 0) / Number(counts.fully_sent)) * 100).toFixed(1)
+            : "0.0"
+        }%)`
+      )}
       ${reportTile("Pending follow-up", counts.pending_followup ?? counts.awaiting_followup ?? 0)}
       ${reportTile("Queued", (counts.queued ?? 0) + (counts.scheduled ?? 0))}
       ${reportTile("Bounced", counts.bounced ?? 0)}
@@ -1676,6 +1786,21 @@ function renderReport(report) {
     </div>
     <div class="report-section">
       <h4>Recipients</h4>
+      <div class="report-filters" role="group" aria-label="Filter recipients">
+        ${[
+          ["all", "All"],
+          ["replied", "Replied"],
+          ["bounced", "Bounced"],
+          ["awaiting", "Awaiting follow-up"],
+        ]
+          .map(
+            ([key, label]) =>
+              `<button type="button" class="filter-chip${
+                filter === key ? " active" : ""
+              }" data-report-filter="${key}" aria-pressed="${filter === key}">${label}</button>`
+          )
+          .join("")}
+      </div>
       <div class="table-scroll">
         <table class="recipient-table">
           <thead><tr><th>Email</th><th>Lead</th><th>Status</th><th>Step</th><th>Next follow-up</th><th>Set status</th><th>Last error</th><th>Updated</th></tr></thead>
@@ -1709,7 +1834,15 @@ function renderReport(report) {
   showReportTab("report");
 }
 
+$("report-body").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-report-filter]");
+  if (!button || !state.report) return;
+  state.reportFilter = button.dataset.reportFilter;
+  renderReport(state.report);
+});
+
 async function openReport(campaignId) {
+  state.reportFilter = "all";
   openModal("report-modal");
   $("report-body").innerHTML = `<p class="muted">Loading report…</p>`;
   try {
@@ -2208,6 +2341,55 @@ if (senderTestDnsBtn) {
       }
     }
   });
+}
+
+// Inline Test IMAP button in sender wizard
+const senderTestImapBtn = $("sender-test-imap-button");
+if (senderTestImapBtn) {
+  senderTestImapBtn.addEventListener("click", async () => {
+    const sender = state.editing.sender;
+    const box = $("sender-imap-inline-result");
+    if (!sender) {
+      if (box) {
+        box.textContent = "Save the sender first, then test IMAP.";
+        box.className = "notice error";
+        box.classList.remove("hidden");
+      }
+      return;
+    }
+    if (box) {
+      box.textContent = "Testing IMAP…";
+      box.className = "notice info";
+      box.classList.remove("hidden");
+    }
+    try {
+      const data = await api(`/api/senders/${encodeURIComponent(sender.id)}/imap-test`, {
+        method: "POST",
+      });
+      if (!box) return;
+      if (data.ok) {
+        box.textContent = `IMAP OK — ${Number(data.message_count || 0)} messages in inbox`;
+        box.className = "notice info";
+      } else {
+        const hint =
+          sender.provider === "zoho" && data.error_kind === "auth"
+            ? ` ${ZOHO_IMAP_HINT}`
+            : "";
+        box.textContent = `${data.error || "IMAP test failed."}${hint}`;
+        box.className = "notice error";
+      }
+    } catch (error) {
+      if (box) {
+        box.textContent = resolveErrorText(error);
+        box.className = "notice error";
+      }
+    }
+  });
+}
+
+const senderImapSaveBtn = $("sender-imap-save");
+if (senderImapSaveBtn) {
+  senderImapSaveBtn.addEventListener("click", () => $("sender-form").requestSubmit());
 }
 
 // Initialize wizard steps on load

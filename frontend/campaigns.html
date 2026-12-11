@@ -9,7 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="icon" type="image/svg+xml" href="/frontend/favicon.svg">
   <link rel="stylesheet" href="/frontend/styles.css?v=20261120-logo-static">
-  <link rel="stylesheet" href="/frontend/campaigns.css?v=20261212-followups-verify">
+  <link rel="stylesheet" href="/frontend/campaigns.css?v=20261213-imap-replies">
 </head>
 <body>
   <div class="page console-page">
@@ -522,7 +522,41 @@
               </div>
               <div class="smtp-health">
                 <button type="button" id="sender-test-dns-button" class="btn btn-ghost btn-sm">Test DNS</button>
+                <button type="button" id="sender-test-imap-button" class="btn btn-ghost btn-sm">Test IMAP</button>
                 <div id="sender-dns-inline-result" class="notice hidden" role="status" aria-live="polite"></div>
+                <div id="sender-imap-inline-result" class="notice hidden" role="status" aria-live="polite"></div>
+              </div>
+              <div class="imap-block">
+                <h5>Reply detection (IMAP)</h5>
+                <p class="muted small">
+                  Optional. When enabled, the worker polls this mailbox for human
+                  replies and bounces. Leave the host blank to use the provider
+                  default.
+                </p>
+                <div class="grid grid-3">
+                  <label>IMAP host
+                    <input id="sender-imap-host" maxlength="255" placeholder="imap.zoho.com">
+                  </label>
+                  <label>Port
+                    <input id="sender-imap-port" type="number" min="0" max="65535" placeholder="993">
+                  </label>
+                  <label>Security
+                    <select id="sender-imap-security">
+                      <option value="">Provider default</option>
+                      <option value="ssl">SSL</option>
+                      <option value="starttls">STARTTLS</option>
+                      <option value="none">None</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="grid grid-2">
+                  <label>IMAP username <span class="optional">(blank = SMTP username)</span>
+                    <input id="sender-imap-username" maxlength="320" placeholder="you@yourdomain.com">
+                  </label>
+                  <label class="check"><input id="sender-imap-enabled" type="checkbox"> Poll this mailbox for replies</label>
+                </div>
+                <div id="sender-imap-health" class="imap-health"></div>
+                <button type="button" id="sender-imap-save" class="btn btn-ghost btn-sm">Save IMAP settings</button>
               </div>
             </div>
 
@@ -785,6 +819,6 @@
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   <!-- Bump ?v= when campaigns.js changes; a build-time hash would remove this manual step. -->
-  <script src="/frontend/campaigns.js?v=20261212-followups-verify"></script>
+  <script src="/frontend/campaigns.js?v=20261213-imap-replies"></script>
 </body>
 </html>
