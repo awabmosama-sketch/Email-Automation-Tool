@@ -448,6 +448,11 @@ class TemplateRequest(BaseModel):
     prompt: str = Field(default="", max_length=5000)
 
 
+class FollowupStep(BaseModel):
+    delay_days: int = Field(ge=1, le=60)
+    template_id: str = Field(min_length=1, max_length=40)
+
+
 class CampaignRequest(BaseModel):
     name: str = Field(default="", max_length=120)
     sheet_url: str = Field(default="", max_length=1000)
@@ -469,6 +474,8 @@ class CampaignRequest(BaseModel):
     auto_complete: bool = True
     unsubscribe_base_url: str = Field(default="", max_length=500)
     mapping: dict[str, str] = Field(default_factory=dict)
+    followups: list[FollowupStep] = Field(default_factory=list, max_length=5)
+    followup_enabled: bool = True
 
 
 class SendingLimitsRequest(BaseModel):

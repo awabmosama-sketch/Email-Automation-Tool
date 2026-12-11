@@ -224,6 +224,10 @@ Each campaign enforces:
 - A randomised delay between sends (`delay_min_minutes`–`delay_max_minutes`, default 4–12 minutes).
 - A working-hour window and optional weekdays-only schedule.
 
+### Follow-up sequences
+
+A campaign can attach up to five follow-up steps (1–60 days after the previous send). Each step uses its own template and is threaded with `In-Reply-To`/`References`, so it stays in the original conversation. Follow-ups consume exactly the same campaign and sender hourly/daily budget as initial sends; there is no separate follow-up allowance. A bounce, failure, suppression, unsubscribe, or detected reply stops the sequence, and a bounce on any step cancels the remaining steps by default.
+
 Long-running processes start an in-process worker (`QUEUE_WORKER_ENABLED=true`, tick every `QUEUE_TICK_SECONDS`). On Vercel the project includes a one-minute cron for `/api/queue/tick`; set `CRON_SECRET` in the project (Vercel sends it as `Authorization: Bearer …`). The same endpoint accepts `X-Queue-Secret` or `?secret=`. The **Run queue now** button calls it from the dashboard.
 
 ### Reporting

@@ -137,6 +137,9 @@ def _message_from_settings(
     text_body: str,
     sender_name: str | None,
     unsubscribe_url: str | None,
+    message_id: str | None = None,
+    in_reply_to: str | None = None,
+    references: str | None = None,
 ):
     from_name = sender_name or config.SENDER_NAME
     from_email = settings.get("from_email") or settings["user"]
@@ -147,11 +150,18 @@ def _message_from_settings(
     msg["Reply-To"] = formataddr((from_name, settings.get("reply_to") or from_email))
     msg["Date"] = formatdate(localtime=False)
 
-    sender_domain = from_email.rsplit("@", 1)[-1].strip().lower() if "@" in from_email else ""
-    if sender_domain and all(ch.isalnum() or ch in ".-" for ch in sender_domain):
-        msg["Message-ID"] = make_msgid(domain=sender_domain)
+    if message_id:
+        msg["Message-ID"] = message_id
     else:
-        msg["Message-ID"] = make_msgid()
+        sender_domain = from_email.rsplit("@", 1)[-1].strip().lower() if "@" in from_email else ""
+        if sender_domain and all(ch.isalnum() or ch in ".-" for ch in sender_domain):
+            msg["Message-ID"] = make_msgid(domain=sender_domain)
+        else:
+            msg["Message-ID"] = make_msgid()
+    if in_reply_to:
+        msg["In-Reply-To"] = in_reply_to
+    if references:
+        msg["References"] = references
 
     unsubscribe_targets = []
     if unsubscribe_url:
@@ -177,6 +187,9 @@ def deliver_message(
     text_body: str = "",
     sender_name: str | None = None,
     unsubscribe_url: str | None = None,
+    message_id: str | None = None,
+    in_reply_to: str | None = None,
+    references: str | None = None,
 ) -> tuple[bool, str]:
     """Low-level delivery used by both .env senders and saved sender accounts."""
     if not settings.get("host") or not settings.get("user"):
@@ -186,7 +199,16 @@ def deliver_message(
 
     try:
         msg = _message_from_settings(
-            settings, to_email, subject, html_body, text_body, sender_name, unsubscribe_url
+            settings,
+            to_email,
+            subject,
+            html_body,
+            text_body,
+            sender_name,
+            unsubscribe_url,
+            message_id=message_id,
+            in_reply_to=in_reply_to,
+            references=references,
         )
         with _smtp_connection(settings) as server:
             _authenticate(server, settings)
@@ -268,6 +290,9 @@ def send_with_settings(
     text_body: str = "",
     sender_name: str | None = None,
     unsubscribe_url: str | None = None,
+    message_id: str | None = None,
+    in_reply_to: str | None = None,
+    references: str | None = None,
 ) -> tuple[bool, str]:
     """Public wrapper for saved sender accounts (including OAuth tokens)."""
     return deliver_message(
@@ -278,6 +303,9 @@ def send_with_settings(
         text_body,
         sender_name=sender_name,
         unsubscribe_url=unsubscribe_url,
+        message_id=message_id,
+        in_reply_to=in_reply_to,
+        references=references,
     )
 
 
@@ -313,6 +341,9 @@ def send_account_email(
     text_body: str = "",
     unsubscribe_url: str | None = None,
     sender_name: str | None = None,
+    message_id: str | None = None,
+    in_reply_to: str | None = None,
+    references: str | None = None,
 ) -> tuple[bool, str, str]:
     """Sends through a saved sender account.
 
@@ -336,6 +367,9 @@ def send_account_email(
             text_body,
             sender_name or account.get("name") or config.SENDER_NAME,
             unsubscribe_url,
+            message_id=message_id,
+            in_reply_to=in_reply_to,
+            references=references,
         )
         with _smtp_connection(settings) as server:
             _authenticate(server, settings)
