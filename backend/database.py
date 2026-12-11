@@ -102,6 +102,19 @@ CREATE INDEX IF NOT EXISTS records_collection_idx
     ON records (collection, created_at);
 CREATE INDEX IF NOT EXISTS records_campaign_idx
     ON records (collection, (data ->> 'campaign_id'));
+
+-- Global ledger of pitched email addresses. The primary key is the normalised
+-- (trimmed, lowercased) address string, so two campaigns can never both claim
+-- the same mailbox for an initial send.
+CREATE TABLE IF NOT EXISTS pitched_emails (
+    email TEXT PRIMARY KEY,
+    campaign_id TEXT,
+    campaign_name TEXT,
+    recipient_id TEXT,
+    sent_at TIMESTAMPTZ,
+    status TEXT,
+    message_id TEXT
+);
 """
 
 _pool: ConnectionPool | None = None
@@ -363,6 +376,101 @@ def add_suppression(email: str, reason: str = "unsubscribe") -> None:
             ON CONFLICT (email) DO NOTHING
             """,
             (email.strip().lower(), reason),
+        )
+
+
+# ---------------------------------------------------------------------------
+# Pitched-email ledger
+# ---------------------------------------------------------------------------
+
+_LEDGER_COLUMNS = (
+    "email, campaign_id, campaign_name, recipient_id, sent_at, status, message_id"
+)
+
+
+def _ledger_entry(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not row:
+        return None
+    entry = dict(row)
+    sent_at = entry.get("sent_at")
+    entry["sent_at"] = sent_at.isoformat() if hasattr(sent_at, "isoformat") else sent_at
+    return entry
+
+
+def ledger_get(email: str) -> dict[str, Any] | None:
+    with _connect() as connection:
+        row = connection.execute(
+            f"SELECT {_LEDGER_COLUMNS} FROM pitched_emails WHERE email = %s",
+            (email,),
+        ).fetchone()
+    return _ledger_entry(row)
+
+
+def ledger_claim(entry: dict[str, Any]) -> tuple[bool, dict[str, Any] | None]:
+    """Atomically reserves an address. Returns (won, existing_or_reserved_entry).
+
+    ``INSERT ... ON CONFLICT DO NOTHING`` is the race gate: exactly one caller
+    can insert the primary key, everyone else sees the committed row.
+    """
+    with _connect() as connection:
+        inserted = connection.execute(
+            f"""
+            INSERT INTO pitched_emails ({_LEDGER_COLUMNS})
+            VALUES (%(email)s, %(campaign_id)s, %(campaign_name)s,
+                    %(recipient_id)s, NULL, %(status)s, %(message_id)s)
+            ON CONFLICT (email) DO NOTHING
+            RETURNING {_LEDGER_COLUMNS}
+            """,
+            entry,
+        ).fetchone()
+        if inserted:
+            return True, _ledger_entry(inserted)
+        existing = connection.execute(
+            f"SELECT {_LEDGER_COLUMNS} FROM pitched_emails WHERE email = %s",
+            (entry["email"],),
+        ).fetchone()
+    return False, _ledger_entry(existing)
+
+
+def ledger_record(entry: dict[str, Any]) -> None:
+    """Confirms a send; never overwrites a row owned by another campaign."""
+    with _connect() as connection:
+        connection.execute(
+            """
+            INSERT INTO pitched_emails
+                (email, campaign_id, campaign_name, recipient_id, sent_at,
+                 status, message_id)
+            VALUES (%(email)s, %(campaign_id)s, %(campaign_name)s,
+                    %(recipient_id)s, %(sent_at)s::timestamptz,
+                    %(status)s, %(message_id)s)
+            ON CONFLICT (email) DO UPDATE
+            SET sent_at = EXCLUDED.sent_at,
+                message_id = EXCLUDED.message_id,
+                status = EXCLUDED.status,
+                campaign_name = EXCLUDED.campaign_name
+            WHERE pitched_emails.campaign_id = EXCLUDED.campaign_id
+            """,
+            entry,
+        )
+
+
+def ledger_set_status(email: str, status: str) -> None:
+    with _connect() as connection:
+        connection.execute(
+            "UPDATE pitched_emails SET status = %s WHERE email = %s",
+            (status, email),
+        )
+
+
+def ledger_release(email: str, campaign_id: str) -> None:
+    """Deletes an unconfirmed reservation (failed initial send) only."""
+    with _connect() as connection:
+        connection.execute(
+            """
+            DELETE FROM pitched_emails
+            WHERE email = %s AND campaign_id = %s AND sent_at IS NULL
+            """,
+            (email, campaign_id),
         )
 
 

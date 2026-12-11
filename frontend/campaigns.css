@@ -164,12 +164,40 @@
 .status-chip.failed,
 .status-chip.bounced { color: var(--red); background: var(--red-soft); border-color: #f3c4bd; }
 .status-chip.sent,
-.status-chip.inboxed { color: var(--green); background: var(--green-soft); border-color: #c5e2d4; }
-.status-chip.spam_alert { color: var(--amber); background: var(--amber-soft); border-color: #f0dfae; }
+.status-chip.inboxed,
+.status-chip.replied { color: var(--green); background: var(--green-soft); border-color: #c5e2d4; }
+.status-chip.spam_alert,
+.status-chip.awaiting_followup { color: var(--amber); background: var(--amber-soft); border-color: #f0dfae; }
 .status-chip.scheduled,
 .status-chip.queued,
 .status-chip.sending { color: #2d5f8a; background: #eef5fb; border-color: #cddfef; }
-.status-chip.skipped { color: var(--muted); }
+.status-chip.skipped,
+.status-chip.deduped { color: var(--muted); }
+
+/* ---------- IMAP reply detection ---------- */
+.imap-block {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 8px;
+}
+.imap-block h5 {
+  margin: 0;
+  font: 500 10px var(--mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.imap-health {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+}
+.imap-error { color: var(--red); }
+.imap-ok { color: var(--green); }
+.imap-hint { color: var(--muted); font-size: 11px; line-height: 1.4; }
 
 /* ---------- Forms ---------- */
 .grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -191,6 +219,24 @@
 .check { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--ink); }
 .check input { width: auto; }
 .optional { color: var(--muted); font-weight: 400; }
+
+.followup-block {
+  display: grid;
+  gap: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  padding: 12px 14px;
+}
+.followup-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.followup-head h4,
+.followup-head h5 { margin: 0 0 2px; font-size: 13px; }
+.followup-head p { margin: 0; }
+.followup-list { display: grid; gap: 8px; }
+.followup-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.followup-row .followup-days { width: 70px; }
+.followup-row .followup-template { flex: 1 1 180px; min-width: 140px; }
+
 label > select,
 label > input,
 label > textarea { width: 100%; }
@@ -309,6 +355,27 @@ label > textarea { width: 100%; }
 .chip:hover { background: var(--green-soft); border-color: #bfdccd; }
 
 /* ---------- Report ---------- */
+.report-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 22px;
+  border-bottom: 1px solid var(--line);
+}
+.report-tab {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  padding: 10px 12px;
+  font: 500 11px var(--mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  cursor: pointer;
+}
+.report-tab:hover { color: var(--ink); }
+.report-tab.active { color: var(--ink); border-bottom-color: var(--green); }
+#report-settings { display: grid; gap: 12px; align-content: start; }
+
 .report-summary {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -328,6 +395,28 @@ label > textarea { width: 100%; }
   color: var(--muted);
 }
 .report-tile strong { font-size: 18px; }
+
+.report-filters {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.filter-chip {
+  border: 1px solid var(--line-strong);
+  background: #fff;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font: 500 10.5px var(--mono);
+  color: var(--muted);
+  cursor: pointer;
+}
+.filter-chip:hover { color: var(--ink); }
+.filter-chip.active {
+  color: var(--green);
+  background: var(--green-soft);
+  border-color: #bfdccd;
+}
 
 .report-section h4 {
   margin: 4px 0 8px;

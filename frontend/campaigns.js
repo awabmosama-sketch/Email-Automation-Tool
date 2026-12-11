@@ -17,6 +17,11 @@ const SENDER_DEFAULTS = {
     spfInclude: "",
     hostPlaceholder: "smtp.yourdomain.com",
     portPlaceholder: "465 or 587",
+    imapHost: "",
+    imapPort: 0,
+    imapSecurity: "",
+    imapHostPlaceholder: "imap.yourdomain.com",
+    imapPortPlaceholder: "993",
     hint:
       "Sending from your own domain? Copy the host, port, and security mode from your mailbox host's SMTP settings " +
       "(usually smtp.yourdomain.com or mail.yourdomain.com), use the full mailbox address as the username, " +
@@ -29,6 +34,11 @@ const SENDER_DEFAULTS = {
     spfInclude: "include:zoho.com",
     hostPlaceholder: "smtp.zoho.com",
     portPlaceholder: "465",
+    imapHost: "imap.zoho.com",
+    imapPort: 993,
+    imapSecurity: "ssl",
+    imapHostPlaceholder: "imap.zoho.com",
+    imapPortPlaceholder: "993",
     hint:
       "Zoho: smtp.zoho.com on 465 with SSL (or 587 with STARTTLS). Use a Zoho App Password and " +
       "include:zoho.com as the SPF include.",
@@ -40,6 +50,11 @@ const SENDER_DEFAULTS = {
     spfInclude: "include:_spf.google.com",
     hostPlaceholder: "smtp.gmail.com",
     portPlaceholder: "465",
+    imapHost: "imap.gmail.com",
+    imapPort: 993,
+    imapSecurity: "ssl",
+    imapHostPlaceholder: "imap.gmail.com",
+    imapPortPlaceholder: "993",
     hint:
       "Gmail: smtp.gmail.com on 465 with SSL. Use a 16-character Google App Password; " +
       "the account needs 2-Step Verification enabled.",
@@ -63,6 +78,7 @@ const state = {
   mapping: {},
   preview: null,
   report: null,
+  reportFilter: "all",
   testSenderId: "",
   dnsSenderId: "",
   lastTemplateInput: null,
@@ -184,6 +200,50 @@ function fmtDate(value) {
   });
 }
 
+function timeAgo(value) {
+  if (!value) return "never";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "never";
+  const seconds = Math.max(0, Math.round((Date.now() - date.getTime()) / 1000));
+  if (seconds < 60) return "just now";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours} hr ago`;
+  const days = Math.round(hours / 24);
+  return `${days} day${days === 1 ? "" : "s"} ago`;
+}
+
+const ZOHO_IMAP_HINT =
+  "Zoho Free plan does not include IMAP access. Upgrade to Mail Lite, or switch " +
+  "this sender to a provider whose plan supports IMAP.";
+
+function imapPlanHint(sender) {
+  return sender?.provider === "zoho" && sender?.last_imap_error_kind === "auth"
+    ? ZOHO_IMAP_HINT
+    : "";
+}
+
+function renderSenderImapHealth(sender) {
+  const box = $("sender-imap-health");
+  if (!box) return;
+  if (!sender) {
+    box.innerHTML = `<span class="muted small">Save the sender, then test IMAP.</span>`;
+    return;
+  }
+  const parts = [
+    `<span class="muted small">Checked: ${esc(timeAgo(sender.last_imap_checked_at))}</span>`,
+  ];
+  if (sender.last_imap_error) {
+    parts.push(`<span class="imap-error">${esc(sender.last_imap_error)}</span>`);
+  } else if (sender.imap_enabled) {
+    parts.push(`<span class="imap-ok">No IMAP errors.</span>`);
+  }
+  const hint = imapPlanHint(sender);
+  if (hint) parts.push(`<span class="imap-hint">${esc(hint)}</span>`);
+  box.innerHTML = parts.join("");
+}
+
 function fillSelect(select, items, emptyLabel, labelFn, selected = "") {
   const options = [`<option value="">${esc(emptyLabel)}</option>`];
   for (const item of items) {
@@ -206,6 +266,80 @@ function statusChip(status) {
 function senderLabel(sender) {
   return sender.name ? `${sender.email} · ${sender.name}` : sender.email;
 }
+
+/* Follow-up editor: the wizard and the campaign Settings tab share it. */
+
+function followupEnabledWrap(container) {
+  return container.parentElement.querySelector("[data-followup-enabled]");
+}
+
+function syncFollowupControls(container) {
+  const wrap = followupEnabledWrap(container);
+  if (!wrap) return;
+  const hasSteps = container.children.length > 0;
+  wrap.classList.toggle("hidden", !hasSteps);
+  if (!hasSteps) wrap.querySelector("input").checked = false;
+}
+
+function addFollowupRow(container, step = {}) {
+  const row = document.createElement("div");
+  row.className = "followup-row";
+  row.dataset.followup = "";
+  row.innerHTML = `
+    <span class="muted small">After</span>
+    <input class="followup-days" type="number" min="1" max="60" step="1"
+      value="${Number(step.delay_days) || 3}" aria-label="Days after the previous email">
+    <span class="muted small">days, send</span>
+    <select class="followup-template" aria-label="Follow-up template"></select>
+    <button type="button" class="btn btn-danger-ghost btn-sm" data-remove-followup>Remove</button>`;
+  fillSelect(
+    row.querySelector(".followup-template"),
+    state.templates,
+    "Choose template",
+    (item) => item.name,
+    step.template_id || ""
+  );
+  container.appendChild(row);
+  syncFollowupControls(container);
+}
+
+function collectFollowups(container) {
+  return [...container.querySelectorAll("[data-followup]")]
+    .map((row) => ({
+      delay_days: Number(row.querySelector(".followup-days").value),
+      template_id: row.querySelector(".followup-template").value,
+    }))
+    .filter((step) => step.template_id);
+}
+
+function renderFollowupEditor(container, steps, enabled) {
+  if (!container) return;
+  container.innerHTML = "";
+  (steps || []).forEach((step) => addFollowupRow(container, step));
+  syncFollowupControls(container);
+  const box = followupEnabledWrap(container)?.querySelector("input");
+  if (box) box.checked = Boolean(enabled) && container.children.length > 0;
+}
+
+function handleFollowupRemove(event) {
+  const button = event.target.closest("[data-remove-followup]");
+  if (!button) return;
+  const row = button.closest("[data-followup]");
+  const container = row.parentElement;
+  row.remove();
+  syncFollowupControls(container);
+}
+
+$("campaign-followups").addEventListener("click", handleFollowupRemove);
+$("settings-followups").addEventListener("click", handleFollowupRemove);
+$("add-followup-button").addEventListener("click", () => {
+  addFollowupRow($("campaign-followups"));
+  $("campaign-followup-enabled").checked = true;
+});
+$("add-settings-followup").addEventListener("click", () => {
+  addFollowupRow($("settings-followups"));
+  $("settings-followup-enabled").checked = true;
+});
 
 /* ------------------------------------------------------------------ */
 /* Data loading                                                        */
@@ -832,6 +966,11 @@ function openCampaignModal(campaign = null) {
   $("campaign-work-start").value = String(campaign?.work_start_hour ?? 9);
   $("campaign-work-end").value = String(campaign?.work_end_hour ?? 18);
   $("campaign-ai-wrap").classList.toggle("hidden", !$("campaign-use-ai").checked);
+  renderFollowupEditor(
+    $("campaign-followups"),
+    campaign?.followups || [],
+    campaign ? campaign.followup_enabled !== false : true
+  );
   $("sheet-preview").classList.add("hidden");
   $("sheet-preview").innerHTML = "";
   $("campaign-form-error").classList.add("hidden");
@@ -1049,6 +1188,9 @@ $("campaign-form").addEventListener("submit", async (event) => {
     ai_prompt: $("campaign-ai-prompt").value.trim(),
     unsubscribe_base_url: $("campaign-unsubscribe").value.trim(),
     mapping: state.mapping,
+    followups: collectFollowups($("campaign-followups")),
+    followup_enabled:
+      $("campaign-followups").children.length > 0 && $("campaign-followup-enabled").checked,
   };
   const hourly = numberOrUndefined("campaign-hourly");
   const daily = numberOrUndefined("campaign-daily");
@@ -1252,6 +1394,15 @@ function renderSenders() {
             <span>Timezone <b>${esc(sender.timezone || "UTC")}</b></span>
             <span>Caps <b>${esc(caps.join(" · ") || "unlimited")}</b></span>
             ${
+              sender.imap_enabled
+                ? `<span>IMAP <b>${
+                    sender.last_imap_error
+                      ? esc(sender.last_imap_error)
+                      : `checked ${esc(timeAgo(sender.last_imap_checked_at))}`
+                  }</b></span>`
+                : ""
+            }
+            ${
               warmupActive
                 ? `<span>Warm-up <b>${Number(sender.warmup_days_remaining || 0)} day(s) left</b></span>`
                 : ""
@@ -1302,6 +1453,12 @@ function openSenderModal(sender = null) {
   $("sender-hourly").value = sender?.hourly_limit || 0;
   $("sender-daily").value = sender?.daily_limit || 0;
   $("sender-warmup-disabled").checked = Boolean(sender?.warmup_disabled);
+  $("sender-imap-host").value = sender?.imap_host || "";
+  $("sender-imap-port").value = sender?.imap_port || "";
+  $("sender-imap-security").value = sender?.imap_security || "";
+  $("sender-imap-username").value = sender?.imap_username || "";
+  $("sender-imap-enabled").checked = Boolean(sender?.imap_enabled);
+  renderSenderImapHealth(sender);
   setFormError("sender-form-error", "");
   openModal("sender-modal");
 }
@@ -1314,13 +1471,16 @@ function applySenderProviderDefaults(provider) {
     ["sender-port", next.port, previous.port],
     ["sender-security", next.security, previous.security],
     ["sender-spf", next.spfInclude, previous.spfInclude],
+    ["sender-imap-host", next.imapHost, previous.imapHost],
+    ["sender-imap-port", next.imapPort, previous.imapPort],
+    ["sender-imap-security", next.imapSecurity, previous.imapSecurity],
   ];
   for (const [id, value, previousValue] of fields) {
     const input = $(id);
     // Only fill fields that are empty or still hold the previous provider's
     // default; custom hosts, ports, and SPF includes are left untouched.
     if (input.value.trim() === "" || input.value === String(previousValue)) {
-      input.value = value;
+      input.value = value === 0 ? "" : value;
     }
   }
   activeSenderProvider = provider;
@@ -1330,6 +1490,8 @@ function applySenderProviderHints(provider) {
   const preset = SENDER_DEFAULTS[provider] || SENDER_DEFAULTS.smtp;
   $("sender-host").placeholder = preset.hostPlaceholder;
   $("sender-port").placeholder = preset.portPlaceholder;
+  if ($("sender-imap-host")) $("sender-imap-host").placeholder = preset.imapHostPlaceholder;
+  if ($("sender-imap-port")) $("sender-imap-port").placeholder = preset.imapPortPlaceholder;
   const hint = $("sender-provider-hint");
   if (hint) hint.textContent = preset.hint;
 }
@@ -1386,6 +1548,11 @@ $("sender-form").addEventListener("submit", async (event) => {
     hourly_limit: Number($("sender-hourly").value) || 0,
     daily_limit: Number($("sender-daily").value) || 0,
     warmup_disabled: $("sender-warmup-disabled").checked,
+    imap_host: $("sender-imap-host").value.trim(),
+    imap_port: Number($("sender-imap-port").value) || 0,
+    imap_security: $("sender-imap-security").value,
+    imap_username: $("sender-imap-username").value.trim(),
+    imap_enabled: $("sender-imap-enabled").checked,
   };
   if (password) payload.password = password;
   if (!sender && !password) {
@@ -1510,6 +1677,22 @@ function reportTile(label, value) {
   return `<div class="report-tile"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`;
 }
 
+function showReportTab(tab) {
+  document.querySelectorAll("[data-report-tab]").forEach((button) => {
+    const active = button.dataset.reportTab === tab;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-selected", String(active));
+  });
+  $("report-body").classList.toggle("hidden", tab !== "report");
+  $("report-settings").classList.toggle("hidden", tab !== "settings");
+  $("report-sync-button").classList.toggle("hidden", tab !== "report");
+  $("report-toggle-button").classList.toggle("hidden", tab !== "report");
+}
+
+document.querySelectorAll("[data-report-tab]").forEach((button) => {
+  button.addEventListener("click", () => showReportTab(button.dataset.reportTab));
+});
+
 function renderReport(report) {
   const campaign = report.campaign || {};
   const counts = report.counts || {};
@@ -1519,9 +1702,27 @@ function renderReport(report) {
     campaign.template_name || "No template"
   } · ${campaign.timezone || "UTC"}`;
 
+  const filter = state.reportFilter || "all";
+  const filterMatch = (recipient) => {
+    if (filter === "replied") return recipient.status === "replied";
+    if (filter === "bounced") return recipient.status === "bounced";
+    if (filter === "deduped") return recipient.status === "deduped";
+    if (filter === "awaiting") return recipient.status === "awaiting_followup";
+    return true;
+  };
   const recipients = (report.recipients || [])
+    .filter(filterMatch)
     .map((recipient) => {
-      const options = ["sent", "inboxed", "spam_alert", "bounced", "failed", "skipped"]
+      const options = [
+        "sent",
+        "inboxed",
+        "spam_alert",
+        "awaiting_followup",
+        "replied",
+        "bounced",
+        "failed",
+        "skipped",
+      ]
         .map(
           (status) =>
             `<option value="${status}"${status === recipient.status ? " selected" : ""}>${status.replace(
@@ -1530,14 +1731,37 @@ function renderReport(report) {
             )}</option>`
         )
         .join("");
+      const replyTitle =
+        recipient.status === "replied"
+          ? `${recipient.reply_kind === "auto_reply" ? "Auto-reply" : "Human reply"}${
+              recipient.reply_snippet
+                ? ` — ${String(recipient.reply_snippet).slice(0, 200)}`
+                : ""
+            }`
+          : recipient.sequence_stop_reason || "";
+      // A deduplicated row was never sent: show who pitched it and when.
+      const dedupState =
+        recipient.deduped_by_status && recipient.deduped_by_status !== "sent"
+          ? ` (${String(recipient.deduped_by_status).replace(/_/g, " ")})`
+          : "";
+      const statusTitle =
+        recipient.status === "deduped"
+          ? `Already pitched in ${recipient.deduped_by_campaign_name || "another campaign"} on ${
+              fmtDate(recipient.deduped_at) || "an earlier date"
+            }${dedupState}`
+          : replyTitle;
       return `<tr>
         <td class="email-cell">${esc(recipient.email)}</td>
         <td>${esc(recipient.first_name || "—")}<br><span class="muted small">${esc(
           recipient.company_name || ""
         )}</span></td>
-        <td>${statusChip(recipient.status)}</td>
+        <td title="${esc(statusTitle)}">${statusChip(recipient.status)}</td>
+        <td>${Number(recipient.followup_step || 0)}</td>
+        <td class="muted small">${esc(fmtDate(recipient.next_followup_at))}</td>
         <td><select data-recipient="${esc(recipient.id)}" aria-label="Update status">${options}</select></td>
-        <td class="muted small">${esc(recipient.error || "—")}</td>
+        <td class="muted small">${esc(
+          recipient.error || recipient.sequence_stop_reason || "—"
+        )}</td>
         <td class="muted small">${esc(fmtDate(recipient.updated_at))}</td>
       </tr>`;
     })
@@ -1555,8 +1779,18 @@ function renderReport(report) {
     <div class="report-summary">
       ${reportTile("Total", counts.total ?? 0)}
       ${reportTile("Sent", counts.sent ?? 0)}
+      ${reportTile(
+        "Replied",
+        `${counts.replied ?? 0} (${
+          Number(counts.fully_sent || 0) > 0
+            ? ((Number(counts.replied || 0) / Number(counts.fully_sent)) * 100).toFixed(1)
+            : "0.0"
+        }%)`
+      )}
+      ${reportTile("Pending follow-up", counts.pending_followup ?? counts.awaiting_followup ?? 0)}
       ${reportTile("Queued", (counts.queued ?? 0) + (counts.scheduled ?? 0))}
       ${reportTile("Bounced", counts.bounced ?? 0)}
+      ${reportTile("Deduplicated", counts.deduped ?? 0)}
       ${reportTile("Inboxed", counts.inboxed ?? 0)}
       ${reportTile("Spam alerts", counts.spam_alert ?? 0)}
       ${reportTile("Failed", counts.failed ?? 0)}
@@ -1565,10 +1799,26 @@ function renderReport(report) {
     </div>
     <div class="report-section">
       <h4>Recipients</h4>
+      <div class="report-filters" role="group" aria-label="Filter recipients">
+        ${[
+          ["all", "All"],
+          ["replied", "Replied"],
+          ["bounced", "Bounced"],
+          ["deduped", "Deduplicated"],
+          ["awaiting", "Awaiting follow-up"],
+        ]
+          .map(
+            ([key, label]) =>
+              `<button type="button" class="filter-chip${
+                filter === key ? " active" : ""
+              }" data-report-filter="${key}" aria-pressed="${filter === key}">${label}</button>`
+          )
+          .join("")}
+      </div>
       <div class="table-scroll">
         <table class="recipient-table">
-          <thead><tr><th>Email</th><th>Lead</th><th>Status</th><th>Set status</th><th>Last error</th><th>Updated</th></tr></thead>
-          <tbody>${recipients || `<tr><td colspan="6" class="muted">No recipients yet. Sync the sheet.</td></tr>`}</tbody>
+          <thead><tr><th>Email</th><th>Lead</th><th>Status</th><th>Step</th><th>Next follow-up</th><th>Set status</th><th>Last error</th><th>Updated</th></tr></thead>
+          <tbody>${recipients || `<tr><td colspan="8" class="muted">No recipients yet. Sync the sheet.</td></tr>`}</tbody>
         </table>
       </div>
     </div>
@@ -1588,9 +1838,25 @@ function renderReport(report) {
     toggle.textContent = "Start";
     toggle.dataset.mode = "start";
   }
+
+  renderFollowupEditor(
+    $("settings-followups"),
+    campaign.followups || [],
+    campaign.followup_enabled !== false
+  );
+  setFormError("settings-form-error", "");
+  showReportTab("report");
 }
 
+$("report-body").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-report-filter]");
+  if (!button || !state.report) return;
+  state.reportFilter = button.dataset.reportFilter;
+  renderReport(state.report);
+});
+
 async function openReport(campaignId) {
+  state.reportFilter = "all";
   openModal("report-modal");
   $("report-body").innerHTML = `<p class="muted">Loading report…</p>`;
   try {
@@ -1642,6 +1908,30 @@ $("report-toggle-button").addEventListener("click", async (event) => {
       await openReport(campaign.id);
     } catch (error) {
       notify(error.message, "error");
+    }
+  });
+});
+
+$("save-followups-button").addEventListener("click", async (event) => {
+  const report = state.report;
+  if (!report) return;
+  setFormError("settings-form-error", "");
+  const steps = collectFollowups($("settings-followups"));
+  await withBusy(event.currentTarget, "Saving…", async () => {
+    try {
+      await api(`/api/campaigns/${encodeURIComponent(report.campaign.id)}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          followups: steps,
+          followup_enabled: steps.length > 0 && $("settings-followup-enabled").checked,
+        }),
+      });
+      notify("Follow-ups saved.");
+      await loadOverview();
+      await openReport(report.campaign.id);
+      showReportTab("settings");
+    } catch (error) {
+      setFormError("settings-form-error", error.message);
     }
   });
 });
@@ -1947,6 +2237,13 @@ function showCampaignWizardStep(step) {
         <span>Template: <b>${esc($("campaign-template").selectedOptions[0]?.textContent || "—")}</b></span>
         <span>Brand: <b>${esc($("campaign-brand").selectedOptions[0]?.textContent || "—")}</b></span>
         <span>Caps: <b>${esc($("campaign-hourly").value || "default")}/hr · ${esc($("campaign-daily").value || "default")}/day</b></span>
+        <span>Follow-ups: <b>${esc(
+          $("campaign-followups").children.length
+            ? `${$("campaign-followups").children.length} step(s)${
+                $("campaign-followup-enabled").checked ? "" : " (disabled)"
+              }`
+            : "none"
+        )}</b></span>
       `;
     }
   }
@@ -2058,6 +2355,55 @@ if (senderTestDnsBtn) {
       }
     }
   });
+}
+
+// Inline Test IMAP button in sender wizard
+const senderTestImapBtn = $("sender-test-imap-button");
+if (senderTestImapBtn) {
+  senderTestImapBtn.addEventListener("click", async () => {
+    const sender = state.editing.sender;
+    const box = $("sender-imap-inline-result");
+    if (!sender) {
+      if (box) {
+        box.textContent = "Save the sender first, then test IMAP.";
+        box.className = "notice error";
+        box.classList.remove("hidden");
+      }
+      return;
+    }
+    if (box) {
+      box.textContent = "Testing IMAP…";
+      box.className = "notice info";
+      box.classList.remove("hidden");
+    }
+    try {
+      const data = await api(`/api/senders/${encodeURIComponent(sender.id)}/imap-test`, {
+        method: "POST",
+      });
+      if (!box) return;
+      if (data.ok) {
+        box.textContent = `IMAP OK — ${Number(data.message_count || 0)} messages in inbox`;
+        box.className = "notice info";
+      } else {
+        const hint =
+          sender.provider === "zoho" && data.error_kind === "auth"
+            ? ` ${ZOHO_IMAP_HINT}`
+            : "";
+        box.textContent = `${data.error || "IMAP test failed."}${hint}`;
+        box.className = "notice error";
+      }
+    } catch (error) {
+      if (box) {
+        box.textContent = resolveErrorText(error);
+        box.className = "notice error";
+      }
+    }
+  });
+}
+
+const senderImapSaveBtn = $("sender-imap-save");
+if (senderImapSaveBtn) {
+  senderImapSaveBtn.addEventListener("click", () => $("sender-form").requestSubmit());
 }
 
 // Initialize wizard steps on load

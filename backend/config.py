@@ -156,6 +156,12 @@ QUEUE_MAX_PER_TICK = _env_int("QUEUE_MAX_PER_TICK", 10, minimum=1, maximum=100)
 CRON_SECRET = os.getenv("CRON_SECRET", "").strip()
 QUEUE_TICK_SECRET = os.getenv("QUEUE_TICK_SECRET", "").strip() or CRON_SECRET
 
+# IMAP reply/bounce polling. Long-lived processes run it on a worker thread;
+# serverless deployments call POST /api/replies/tick from a cron instead.
+IMAP_POLL_INTERVAL_SECONDS = _env_int(
+    "IMAP_POLL_INTERVAL_SECONDS", 600, minimum=10, maximum=86400
+)
+
 # Campaign defaults: 5-10/hour and 30-50/day are the recommended warm-up
 # ranges. Randomized 4-12 minute gaps make sending look human.
 DEFAULT_HOURLY_LIMIT = _env_int(

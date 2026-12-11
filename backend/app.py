@@ -25,6 +25,7 @@ from . import config
 from . import database
 from . import documents as document_store
 from . import outreach
+from . import reply_tracker
 from . import warmup
 from .credential_crypto import CredentialDecryptError
 from . import sheets
@@ -217,7 +218,11 @@ async def require_session(request: Request, call_next):
 
     # Cron and provider webhooks authenticate with a shared secret instead of
     # a browser session. Both are read-only in effect and never expose data.
-    if path in {"/api/queue/tick", "/api/outreach/webhook"} and _scheduler_authorized(request):
+    if path in {
+        "/api/queue/tick",
+        "/api/replies/tick",
+        "/api/outreach/webhook",
+    } and _scheduler_authorized(request):
         return await call_next(request)
 
     if _session_email(request):
@@ -426,6 +431,11 @@ class SenderRequest(BaseModel):
     daily_limit: int | None = Field(default=None, ge=0, le=10000)
     warmup_started_at: str | None = Field(default=None, max_length=40)
     warmup_disabled: bool = False
+    imap_host: str = Field(default="", max_length=255)
+    imap_port: int | None = Field(default=None, ge=0, le=65535)
+    imap_security: str = Field(default="", max_length=20)
+    imap_username: str = Field(default="", max_length=320)
+    imap_enabled: bool = False
 
 
 class SenderTestRequest(BaseModel):
@@ -446,6 +456,11 @@ class TemplateRequest(BaseModel):
     subject: str = Field(default="", max_length=300)
     body: str = Field(default="", max_length=20000)
     prompt: str = Field(default="", max_length=5000)
+
+
+class FollowupStep(BaseModel):
+    delay_days: int = Field(ge=1, le=60)
+    template_id: str = Field(min_length=1, max_length=40)
 
 
 class CampaignRequest(BaseModel):
@@ -469,6 +484,8 @@ class CampaignRequest(BaseModel):
     auto_complete: bool = True
     unsubscribe_base_url: str = Field(default="", max_length=500)
     mapping: dict[str, str] = Field(default_factory=dict)
+    followups: list[FollowupStep] = Field(default_factory=list, max_length=5)
+    followup_enabled: bool = True
 
 
 class SendingLimitsRequest(BaseModel):
@@ -1673,6 +1690,14 @@ def list_senders() -> dict[str, Any]:
     return {"senders": _sender_list()}
 
 
+@app.get("/api/senders/{sender_id}")
+def get_sender(sender_id: str) -> dict[str, Any]:
+    for sender in _sender_list():
+        if sender.get("id") == sender_id:
+            return sender
+    raise HTTPException(status_code=404, detail="Sender not found.")
+
+
 @app.post("/api/senders", status_code=201)
 def add_sender(payload: SenderRequest, request: Request) -> dict[str, Any]:
     enforce_rate_limit(request, "outreach:sender-write", limit=20)
@@ -1722,6 +1747,15 @@ def test_sender(sender_id: str, payload: SenderTestRequest, request: Request) ->
         }
     ok, message = test_account(account)
     return {"ok": ok, "message": message}
+
+
+@app.post("/api/senders/{sender_id}/imap-test")
+def test_sender_imap(sender_id: str, request: Request) -> dict[str, Any]:
+    enforce_rate_limit(request, "outreach:sender-test", limit=20)
+    account = outreach.get_sender_account(sender_id)
+    result = reply_tracker.test_sender_imap(account)
+    result["sender_id"] = sender_id
+    return result
 
 
 @app.get("/api/senders/{sender_id}/deliverability")
@@ -1916,6 +1950,17 @@ def queue_tick(request: Request) -> dict[str, Any]:
     ):
         raise HTTPException(status_code=401, detail="Authentication required.")
     return outreach.process_queue(max_sends=config.QUEUE_MAX_PER_TICK)
+
+
+@app.post("/api/replies/tick")
+def replies_tick(request: Request) -> dict[str, Any]:
+    if (
+        config.auth_enabled()
+        and not _scheduler_authorized(request)
+        and not _session_email(request)
+    ):
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    return reply_tracker.imap_poll_once()
 
 
 @app.post("/api/outreach/webhook")
