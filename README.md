@@ -257,6 +257,21 @@ A single sender's failure never stops the poll or the queue: auth, connection, a
 
 > **Zoho Free plan limitation.** Zoho's Free plan does not include IMAP: the server rejects the login with a plan-restriction error (for example `feature not available for your account`). The app records that reason verbatim, shows it in red on the sender, and keeps sending through SMTP; the send queue is unaffected. To read replies on Zoho, upgrade the mailbox to **Mail Lite** (or higher), or switch the sender to a provider whose plan includes IMAP. The console also shows this hint automatically when a Zoho sender reports an `auth` error.
 
+### Cross-campaign deduplication
+
+Campaigns are isolated, but an email address is pitched only once across the workspace. A global ledger (`backend/pitch_ledger.py`) records every address that received an initial email; before any campaign sends a first touch (`followup_step == 0`) it checks the ledger, and if another campaign already holds the address the recipient is marked `deduped` and never sent. A deduplicated row is terminal and is counted separately: it is not sent, not failed, and not bounced.
+
+The ledger is keyed by the **email string only**, normalised with `strip().lower()`. Gmail dot-tricks and `+` sub-addressing are deliberately **not** unified, and there is no person-level or domain-level dedup: two spellings of the same mailbox can still be pitched. A **bounced or replied** address stays in the ledger and still counts as pitched, so a later campaign will skip it as well; replies and bounces update the ledger entry's status so the dedup tooltip can show it.
+
+Atomicity:
+
+- PostgreSQL (`DATABASE_URL` set): a `pitched_emails` table, claimed with `INSERT ... ON CONFLICT DO NOTHING` keyed by email. The loser of the race reads the winning row and marks its recipient `deduped` instead of sending.
+- Local file mode: the same check-and-write happens inside the existing `_STATE_LOCK` mutation, under `state["pitched_emails"]`.
+
+A claim is written *before* the message leaves, so the dedupe decision and the send can never disagree; a definitive initial-send failure releases the reservation so a later campaign may still pitch the address. Follow-ups (`followup_step > 0`) never consult the ledger: the winning campaign owns the whole sequence. There is no "force resend" override in this phase.
+
+In the console a `deduped` recipient shows a grey chip whose tooltip reads *Already pitched in <campaign> on <date>*, there is a **Deduplicated** filter chip, and the campaign report has a **Deduplicated** tile.
+
 ### Reporting
 
 A row reported `failed` can mean "sent but unconfirmed": it was claimed, no result came back within the 45-minute first window, and the 3-hour second window expired before it was marked failed. Treat such rows as uncertain before retrying; the requeue action only retries `failed` and `bounced` rows and never touches `stale` rows, which may already be in the recipient's inbox.
