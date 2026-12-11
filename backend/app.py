@@ -218,7 +218,11 @@ async def require_session(request: Request, call_next):
 
     # Cron and provider webhooks authenticate with a shared secret instead of
     # a browser session. Both are read-only in effect and never expose data.
-    if path in {"/api/queue/tick", "/api/outreach/webhook"} and _scheduler_authorized(request):
+    if path in {
+        "/api/queue/tick",
+        "/api/replies/tick",
+        "/api/outreach/webhook",
+    } and _scheduler_authorized(request):
         return await call_next(request)
 
     if _session_email(request):
@@ -1946,6 +1950,17 @@ def queue_tick(request: Request) -> dict[str, Any]:
     ):
         raise HTTPException(status_code=401, detail="Authentication required.")
     return outreach.process_queue(max_sends=config.QUEUE_MAX_PER_TICK)
+
+
+@app.post("/api/replies/tick")
+def replies_tick(request: Request) -> dict[str, Any]:
+    if (
+        config.auth_enabled()
+        and not _scheduler_authorized(request)
+        and not _session_email(request)
+    ):
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    return reply_tracker.imap_poll_once()
 
 
 @app.post("/api/outreach/webhook")

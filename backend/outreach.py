@@ -118,6 +118,8 @@ _worker_lock = threading.Lock()
 _worker_thread: threading.Thread | None = None
 _startup_audit_done = False
 _worker_stop = threading.Event()
+_reply_thread: threading.Thread | None = None
+_reply_stop = threading.Event()
 
 
 class OutreachError(Exception):
@@ -2462,8 +2464,27 @@ def _worker_loop() -> None:
         _worker_stop.wait(max(5, config.QUEUE_TICK_SECONDS - 5))
 
 
+def _reply_loop() -> None:
+    # Imported lazily: reply_tracker imports outreach at module load, so a
+    # top-level import here would be circular.
+    from . import reply_tracker
+
+    logger.info(
+        "IMAP reply poller started (every %ss)", config.IMAP_POLL_INTERVAL_SECONDS
+    )
+    while not _reply_stop.is_set():
+        try:
+            reply_tracker.imap_poll_once()
+        except Exception:
+            # imap_poll_once() already isolates per-sender failures; this is a
+            # last-resort guard so the poller thread can never die.
+            logger.exception("IMAP reply poll failed")
+        if _reply_stop.wait(config.IMAP_POLL_INTERVAL_SECONDS):
+            break
+
+
 def start_worker() -> None:
-    global _worker_thread, _startup_audit_done
+    global _worker_thread, _reply_thread, _startup_audit_done
     # The audit is read-only, so it runs even where the worker is disabled (Vercel
     # uses the cron tick) and every operator still sees legacy or compromised
     # credentials. It runs at most once per process.
@@ -2488,12 +2509,24 @@ def start_worker() -> None:
             target=_worker_loop, name="outreach-queue", daemon=True
         )
         _worker_thread.start()
+        # The reply poller rides the same long-lived process. Vercel has no
+        # worker (the early return above), so it uses POST /api/replies/tick.
+        if _reply_thread is None or not _reply_thread.is_alive():
+            _reply_stop.clear()
+            _reply_thread = threading.Thread(
+                target=_reply_loop, name="reply-tracker", daemon=True
+            )
+            _reply_thread.start()
 
 
 def stop_worker() -> None:
-    global _worker_thread
+    global _worker_thread, _reply_thread
     _worker_stop.set()
+    _reply_stop.set()
     with _worker_lock:
         if _worker_thread and _worker_thread.is_alive():
             _worker_thread.join(timeout=2)
         _worker_thread = None
+        if _reply_thread and _reply_thread.is_alive():
+            _reply_thread.join(timeout=2)
+        _reply_thread = None
