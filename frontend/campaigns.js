@@ -267,79 +267,160 @@ function senderLabel(sender) {
   return sender.name ? `${sender.email} · ${sender.name}` : sender.email;
 }
 
-/* Follow-up editor: the wizard and the campaign Settings tab share it. */
+/* Follow-up sequence builder: the wizard and the campaign Settings tab share it. */
 
-function followupEnabledWrap(container) {
-  return container.parentElement.querySelector("[data-followup-enabled]");
+const MAX_FOLLOWUPS = 5;
+
+function sequenceRoot(container) {
+  return container ? container.closest("[data-sequence]") : null;
 }
 
-function syncFollowupControls(container) {
-  const wrap = followupEnabledWrap(container);
-  if (!wrap) return;
-  const hasSteps = container.children.length > 0;
-  wrap.classList.toggle("hidden", !hasSteps);
-  if (!hasSteps) wrap.querySelector("input").checked = false;
+function sequenceEnabledBox(container) {
+  return sequenceRoot(container)?.querySelector("[data-sequence-enabled]") || null;
+}
+
+function refreshSequence(container) {
+  if (!container) return;
+  const root = sequenceRoot(container);
+  const rows = [...container.querySelectorAll("[data-followup]")];
+  rows.forEach((row, index) => {
+    const title = row.querySelector(".sequence-step-title");
+    if (title) title.textContent = `Follow-up ${index + 1}`;
+    const marker = row.querySelector(".sequence-marker");
+    if (marker) marker.textContent = String(index + 2);
+    const remove = row.querySelector("[data-remove-followup]");
+    if (remove) remove.setAttribute("aria-label", `Remove Follow-up ${index + 1}`);
+  });
+  if (!root) return;
+  const box = root.querySelector("[data-sequence-enabled]");
+  const add = root.querySelector("[data-add-followup]");
+  if (add) {
+    add.disabled = rows.length >= MAX_FOLLOWUPS;
+    add.textContent = add.disabled ? "Follow-up limit reached (5)" : "+ Add Follow-up";
+  }
+  const hint = root.querySelector("[data-sequence-hint]");
+  if (hint) {
+    if (!rows.length) {
+      hint.textContent = "No follow-ups yet — this campaign sends the initial email only.";
+    } else if (box && !box.checked) {
+      hint.textContent = `${rows.length} follow-up step(s) configured, but the sequence is disabled and will not send.`;
+    } else {
+      hint.textContent = `${rows.length} follow-up step(s) will send automatically after the initial email.`;
+    }
+  }
+  root.classList.toggle("is-disabled", Boolean(box) && !box.checked);
 }
 
 function addFollowupRow(container, step = {}) {
+  if (!container) return;
+  if (container.querySelectorAll("[data-followup]").length >= MAX_FOLLOWUPS) {
+    refreshSequence(container);
+    return;
+  }
+  const delay = Math.min(60, Math.max(1, Math.round(Number(step.delay_days) || 3)));
+  const templateId = step.template_id || state.templates[0]?.id || "";
   const row = document.createElement("div");
-  row.className = "followup-row";
+  row.className = "sequence-step sequence-step-followup";
   row.dataset.followup = "";
   row.innerHTML = `
-    <span class="muted small">After</span>
-    <input class="followup-days" type="number" min="1" max="60" step="1"
-      value="${Number(step.delay_days) || 3}" aria-label="Days after the previous email">
-    <span class="muted small">days, send</span>
-    <select class="followup-template" aria-label="Follow-up template"></select>
-    <button type="button" class="btn btn-danger-ghost btn-sm" data-remove-followup>Remove</button>`;
+    <span class="sequence-marker"></span>
+    <div class="sequence-body">
+      <div class="sequence-step-head">
+        <strong class="sequence-step-title">Follow-up</strong>
+        <button type="button" class="sequence-remove" data-remove-followup title="Remove this step">&times;</button>
+      </div>
+      <div class="sequence-fields">
+        <label class="sequence-field">Wait
+          <input class="followup-days" type="number" min="1" max="60" step="1" value="${delay}"
+            aria-label="Days to wait after the previous email">
+          <span class="muted small">days after previous email</span>
+        </label>
+        <label class="sequence-field">Send
+          <select class="followup-template" aria-label="Follow-up template"></select>
+        </label>
+      </div>
+    </div>`;
   fillSelect(
     row.querySelector(".followup-template"),
     state.templates,
     "Choose template",
     (item) => item.name,
-    step.template_id || ""
+    templateId
   );
   container.appendChild(row);
-  syncFollowupControls(container);
+  refreshSequence(container);
 }
 
 function collectFollowups(container) {
+  if (!container) return [];
   return [...container.querySelectorAll("[data-followup]")]
-    .map((row) => ({
-      delay_days: Number(row.querySelector(".followup-days").value),
-      template_id: row.querySelector(".followup-template").value,
-    }))
+    .map((row) => {
+      const raw = Number(row.querySelector(".followup-days").value);
+      const delay = Math.min(60, Math.max(1, Math.round(Number.isFinite(raw) ? raw : 3)));
+      return {
+        delay_days: delay,
+        template_id: row.querySelector(".followup-template").value,
+      };
+    })
     .filter((step) => step.template_id);
 }
 
-function renderFollowupEditor(container, steps, enabled) {
+function renderFollowupEditor(container, steps, enabled, initialTemplateId) {
   if (!container) return;
   container.innerHTML = "";
-  (steps || []).forEach((step) => addFollowupRow(container, step));
-  syncFollowupControls(container);
-  const box = followupEnabledWrap(container)?.querySelector("input");
-  if (box) box.checked = Boolean(enabled) && container.children.length > 0;
+  (steps || []).slice(0, MAX_FOLLOWUPS).forEach((step) => addFollowupRow(container, step));
+  const root = sequenceRoot(container);
+  const box = sequenceEnabledBox(container);
+  if (box) box.checked = Boolean(enabled);
+  const mirror = root?.querySelector(".sequence-initial-template");
+  if (mirror) {
+    const value =
+      initialTemplateId !== undefined ? initialTemplateId : $("campaign-template")?.value || "";
+    fillSelect(mirror, state.templates, "No template", (item) => item.name, value);
+  }
+  refreshSequence(container);
 }
 
-function handleFollowupRemove(event) {
+function handleSequenceClick(event) {
+  const add = event.target.closest("[data-add-followup]");
+  if (add) {
+    const container = document.getElementById(add.dataset.addFollowup);
+    if (!container) return;
+    addFollowupRow(container);
+    const box = sequenceEnabledBox(container);
+    if (box) box.checked = true;
+    refreshSequence(container);
+    return;
+  }
   const button = event.target.closest("[data-remove-followup]");
   if (!button) return;
   const row = button.closest("[data-followup]");
+  if (!row) return;
   const container = row.parentElement;
   row.remove();
-  syncFollowupControls(container);
+  refreshSequence(container);
 }
 
-$("campaign-followups").addEventListener("click", handleFollowupRemove);
-$("settings-followups").addEventListener("click", handleFollowupRemove);
-$("add-followup-button").addEventListener("click", () => {
-  addFollowupRow($("campaign-followups"));
-  $("campaign-followup-enabled").checked = true;
+document.querySelectorAll("[data-sequence]").forEach((root) => {
+  root.addEventListener("click", handleSequenceClick);
+  root.querySelector("[data-sequence-enabled]")?.addEventListener("change", () => {
+    refreshSequence(root.querySelector(".sequence-steps"));
+  });
+  if (root.dataset.sequence === "campaign") {
+    root.querySelector(".sequence-initial-template")?.addEventListener("change", (event) => {
+      const primary = $("campaign-template");
+      if (primary) primary.value = event.target.value;
+    });
+  }
 });
-$("add-settings-followup").addEventListener("click", () => {
-  addFollowupRow($("settings-followups"));
-  $("settings-followup-enabled").checked = true;
-});
+
+const primaryTemplateSelect = $("campaign-template");
+if (primaryTemplateSelect) {
+  primaryTemplateSelect.addEventListener("change", () => {
+    const mirror = $("campaign-sequence-template");
+    if (mirror) mirror.value = primaryTemplateSelect.value;
+  });
+}
 
 /* ------------------------------------------------------------------ */
 /* Data loading                                                        */
@@ -1189,8 +1270,7 @@ $("campaign-form").addEventListener("submit", async (event) => {
     unsubscribe_base_url: $("campaign-unsubscribe").value.trim(),
     mapping: state.mapping,
     followups: collectFollowups($("campaign-followups")),
-    followup_enabled:
-      $("campaign-followups").children.length > 0 && $("campaign-followup-enabled").checked,
+    followup_enabled: $("campaign-followup-enabled").checked,
   };
   const hourly = numberOrUndefined("campaign-hourly");
   const daily = numberOrUndefined("campaign-daily");
@@ -1842,7 +1922,8 @@ function renderReport(report) {
   renderFollowupEditor(
     $("settings-followups"),
     campaign.followups || [],
-    campaign.followup_enabled !== false
+    campaign.followup_enabled !== false,
+    campaign.template_id || ""
   );
   setFormError("settings-form-error", "");
   showReportTab("report");
@@ -1922,6 +2003,7 @@ $("save-followups-button").addEventListener("click", async (event) => {
       await api(`/api/campaigns/${encodeURIComponent(report.campaign.id)}`, {
         method: "PUT",
         body: JSON.stringify({
+          template_id: $("settings-sequence-template").value,
           followups: steps,
           followup_enabled: steps.length > 0 && $("settings-followup-enabled").checked,
         }),
@@ -2215,6 +2297,14 @@ document.querySelectorAll("[data-page]").forEach((button) => {
 /* Campaign wizard                                                    */
 /* ------------------------------------------------------------------ */
 
+function sequenceReviewText() {
+  const steps = collectFollowups($("campaign-followups"));
+  if (!steps.length) return "Initial email only";
+  const timing = steps.map((step) => `+${step.delay_days}d`).join(", ");
+  const enabled = $("campaign-followup-enabled").checked;
+  return `${steps.length} follow-up(s)${enabled ? "" : " (disabled)"} · ${timing}`;
+}
+
 let campaignWizardStep = 1;
 function showCampaignWizardStep(step) {
   campaignWizardStep = step;
@@ -2237,13 +2327,7 @@ function showCampaignWizardStep(step) {
         <span>Template: <b>${esc($("campaign-template").selectedOptions[0]?.textContent || "—")}</b></span>
         <span>Brand: <b>${esc($("campaign-brand").selectedOptions[0]?.textContent || "—")}</b></span>
         <span>Caps: <b>${esc($("campaign-hourly").value || "default")}/hr · ${esc($("campaign-daily").value || "default")}/day</b></span>
-        <span>Follow-ups: <b>${esc(
-          $("campaign-followups").children.length
-            ? `${$("campaign-followups").children.length} step(s)${
-                $("campaign-followup-enabled").checked ? "" : " (disabled)"
-              }`
-            : "none"
-        )}</b></span>
+        <span>Sequence: <b>${esc(sequenceReviewText())}</b></span>
       `;
     }
   }

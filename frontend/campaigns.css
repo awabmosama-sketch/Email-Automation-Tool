@@ -220,22 +220,60 @@
 .check input { width: auto; }
 .optional { color: var(--muted); font-weight: 400; }
 
-.followup-block {
+.sequence-builder {
   display: grid;
-  gap: 10px;
+  gap: 12px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--paper);
   padding: 12px 14px;
 }
-.followup-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.followup-head h4,
-.followup-head h5 { margin: 0 0 2px; font-size: 13px; }
-.followup-head p { margin: 0; }
-.followup-list { display: grid; gap: 8px; }
-.followup-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.followup-row .followup-days { width: 70px; }
-.followup-row .followup-template { flex: 1 1 180px; min-width: 140px; }
+.sequence-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.sequence-head h4,
+.sequence-head h5 { margin: 0 0 2px; font-size: 13px; }
+.sequence-head p { margin: 0; }
+.sequence-timeline { position: relative; display: grid; gap: 0; }
+.sequence-steps:empty { display: none; }
+.sequence-step { position: relative; display: flex; gap: 10px; padding: 9px 0; }
+.sequence-step + .sequence-step,
+.sequence-steps .sequence-step:first-child { border-top: 1px dashed var(--line); }
+.sequence-step-initial { padding-top: 4px; }
+.sequence-marker {
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--green-dark);
+  background: var(--green-soft);
+  border: 1px solid var(--line-strong);
+}
+.sequence-step-initial .sequence-marker { color: #fff; background: var(--green); border-color: var(--green-dark); }
+.sequence-body { flex: 1 1 auto; min-width: 0; display: grid; gap: 5px; }
+.sequence-step-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sequence-step-title { font-size: 13px; }
+.sequence-remove {
+  border: 0;
+  background: none;
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 17px;
+  line-height: 1;
+  padding: 2px 7px;
+  border-radius: 6px;
+}
+.sequence-remove:hover { color: var(--red); background: var(--red-soft); }
+.sequence-fields { display: flex; gap: 8px 16px; flex-wrap: wrap; align-items: center; }
+.sequence-field { display: flex; align-items: center; gap: 6px; font-size: 12.5px; flex-wrap: wrap; }
+.sequence-field > select,
+.sequence-field > input { width: auto; flex: 1 1 160px; min-width: 130px; }
+.sequence-field > .followup-days { flex: 0 0 72px; width: 72px; min-width: 72px; }
+.sequence-add { justify-self: start; margin: 6px 0 2px 36px; }
+.sequence-hint:empty { display: none; }
+.sequence-builder.is-disabled .sequence-timeline { opacity: 0.5; }
 
 label > select,
 label > input,
