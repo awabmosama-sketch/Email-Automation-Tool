@@ -121,14 +121,14 @@ async function withBusy(button, label, task) {
 
 function setStatus(online) {
   $("status-dot").classList.toggle("ready", online);
-  $("status-text").textContent = online ? "API online" : "API offline";
+  $("status-text").textContent = online ? "App ready" : "App unavailable";
 }
 
 /* ------------------------------------------------------------------ */
 /* SMTP provider                                                       */
 /* ------------------------------------------------------------------ */
 
-const SMTP_PROVIDER_LABELS = { zoho: "Zoho", gmail: "Gmail", custom: "Custom" };
+const SMTP_PROVIDER_LABELS = { zoho: "Zoho", gmail: "Gmail", custom: "Other provider" };
 
 function providerName(provider) {
   return SMTP_PROVIDER_LABELS[provider] || "Default";
@@ -138,32 +138,21 @@ function activeSmtpProvider() {
   return state.smtpProvider || state.smtpDefaultProvider;
 }
 
-function nextSmtpProvider() {
-  return activeSmtpProvider() === "gmail" ? "zoho" : "gmail";
-}
-
-function updateSmtpToggle() {
-  const active = activeSmtpProvider();
-  const next = nextSmtpProvider();
-  $("smtp-toggle-label").textContent = providerName(active);
-  const button = $("smtp-toggle-button");
-  button.title = `Switch SMTP provider to ${providerName(next)}`;
-  button.setAttribute(
-    "aria-label",
-    `Switch SMTP provider from ${providerName(active)} to ${providerName(next)}`
-  );
-}
-
 function setSmtpProvider(provider) {
   state.smtpProvider = provider;
   $("global-smtp-provider").value = provider;
+  const providerNote = $("default-provider-note");
+  if (providerNote) {
+    providerNote.textContent = provider
+      ? `${providerName(provider)} selected.`
+      : `Using ${providerName(state.smtpDefaultProvider)} by default.`;
+  }
   document.querySelectorAll("#pitch-smtp-provider").forEach((select) => {
     select.value = provider;
   });
   document.querySelectorAll("#pitch-smtp-user, #pitch-smtp-password").forEach((input) => {
     input.value = "";
   });
-  updateSmtpToggle();
 }
 
 async function loadSmtpProvider() {
@@ -175,21 +164,30 @@ async function loadSmtpProvider() {
   } catch (error) {
     /* Keep the shipped default when health is unavailable. */
   }
-  updateSmtpToggle();
+  const defaultOption = $("global-smtp-provider").options[0];
+  defaultOption.textContent = "Default settings";
+  const providerNote = $("default-provider-note");
+  if (providerNote) {
+    providerNote.textContent = `Using ${providerName(state.smtpDefaultProvider)} by default.`;
+  }
 }
 
 /* ------------------------------------------------------------------ */
 /* Deliverability                                                      */
 /* ------------------------------------------------------------------ */
 
-const DNS_CHECK_LABELS = { spf: "SPF", dkim: "DKIM", dmarc: "DMARC" };
-const DNS_STATUS_LABELS = { pass: "Pass", missing: "Missing", error: "Lookup failed" };
+const DNS_CHECK_LABELS = {
+  spf: "Approved email services (SPF)",
+  dkim: "Message signature (DKIM)",
+  dmarc: "Spoofing protection (DMARC)",
+};
+const DNS_STATUS_LABELS = { pass: "Ready", missing: "Needs setup", error: "Could not check" };
 
 function renderDeliverability(data) {
   const domain = data.domain || "";
   $("deliverability-subtitle").textContent = domain
     ? `${domain} · ${providerName(data.provider)} sending`
-    : "SPF, DKIM, and DMARC for the active sending domain.";
+    : "Checks whether your email domain is set up to send reliably.";
 
   $("deliverability-results").innerHTML = ["spf", "dkim", "dmarc"]
     .map((key) => {
@@ -218,8 +216,8 @@ function renderDeliverability(data) {
 
 async function checkDeliverability(forceRefresh = false) {
   $("deliverability-modal").classList.remove("hidden");
-  $("deliverability-subtitle").textContent = "SPF, DKIM, and DMARC for the active sending domain.";
-  $("deliverability-results").innerHTML = '<p class="muted small">Looking up SPF, DKIM, and DMARC…</p>';
+  $("deliverability-subtitle").textContent = "Checks whether your email domain is set up to send reliably.";
+  $("deliverability-results").innerHTML = '<p class="muted small">Checking your email domain…</p>';
   $("deliverability-tips").innerHTML = "";
 
   const button = $("refresh-deliverability-btn");
@@ -1190,11 +1188,6 @@ async function sendQuickEmail() {
 function bindEvents() {
   $("tab-pitch-btn").addEventListener("click", () => showTab("pitch"));
   $("tab-standard-btn").addEventListener("click", () => showTab("standard"));
-  $("smtp-toggle-button").addEventListener("click", () => {
-    const next = nextSmtpProvider();
-    setSmtpProvider(next);
-    notify(`SMTP provider switched to ${providerName(next)}.`);
-  });
   $("global-smtp-provider").addEventListener("change", (event) => {
     setSmtpProvider(event.target.value);
   });

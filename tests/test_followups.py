@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend import app as app_module
-from backend import outreach, sender
+from backend import outreach, reply_tracker, sender
 
 NOW = datetime(2026, 1, 5, 12, 0, tzinfo=timezone.utc)
 
@@ -103,10 +103,28 @@ def _recipient(status="queued", **overrides):
     return recipient
 
 
+def _reply_message(in_reply_to, from_addr="lead@example.com"):
+    return {
+        "uid": 99,
+        "message_id": "<reply@example.com>",
+        "in_reply_to": in_reply_to,
+        "references": in_reply_to,
+        "from_addr": from_addr,
+        "subject": "Re: Original subject",
+        "received_at": _at(),
+        "body_snippet": "Thanks for the note.",
+        "is_auto_reply": False,
+        "is_bounce": False,
+        "bounce_failed_recipient": "",
+        "bounce_reason": "",
+    }
+
+
 def _wire(monkeypatch, state, sent_messages=None):
     clock = {"now": NOW}
     monkeypatch.setattr(outreach, "_now", lambda: clock["now"])
     monkeypatch.setattr(outreach, "_mutate", lambda mutator: mutator(state))
+    monkeypatch.setattr(outreach.database, "is_configured", lambda: False)
     monkeypatch.setattr(outreach, "_assert_queue_backend", lambda: None)
     monkeypatch.setattr(outreach.suppressions, "is_suppressed", lambda email: False)
     monkeypatch.setattr(outreach, "decrypt_sender_account", lambda account: dict(account))
@@ -381,3 +399,65 @@ def test_sequence_stop_reason_is_recorded_on_suppression(monkeypatch):
     assert recipient["sequence_stop_reason"] == (
         "Follow-up sequence stopped: reply detected."
     )
+
+
+def test_threaded_reply_from_alias_skips_claimed_followup(monkeypatch):
+    state = _state(followups=[{"delay_days": 3, "template_id": "tpl_f1"}])
+    previous_message_id = "<prior@example.com>"
+    state["recipients"] = [
+        _recipient(
+            status="awaiting_followup",
+            sent_at=_at(days=-2),
+            message_id=previous_message_id,
+            thread_references=[previous_message_id],
+            next_followup_at=_at(minutes=-1),
+            subject="Original subject",
+        )
+    ]
+    _, captured = _wire(monkeypatch, state)
+
+    def reply_during_account_load(account):
+        reply_tracker._apply_messages(
+            "snd_1",
+            [_reply_message(previous_message_id, from_addr="lead-alias@example.net")],
+        )
+        return dict(account)
+
+    monkeypatch.setattr(outreach, "decrypt_sender_account", reply_during_account_load)
+
+    result = outreach.process_queue(max_sends=1)
+
+    recipient = state["recipients"][0]
+    assert captured == []
+    assert result["results"][0]["status"] == "replied"
+    assert recipient["status"] == "replied"
+    assert recipient["sequence_complete"] is True
+    assert recipient["next_followup_at"] is None
+
+
+def test_reply_during_send_cannot_reactivate_followups(monkeypatch):
+    state = _state(followups=[{"delay_days": 3, "template_id": "tpl_f1"}])
+    state["recipients"] = [_recipient()]
+    clock, captured = _wire(monkeypatch, state)
+
+    def send_then_receive_reply(account, email, subject, html, body, **kwargs):
+        captured.append({"email": email, "subject": subject})
+        reply_tracker._apply_messages(
+            "snd_1",
+            [_reply_message(kwargs["message_id"])],
+        )
+        return True, "", "sent"
+
+    monkeypatch.setattr(outreach, "send_account_email", send_then_receive_reply)
+
+    outreach.process_queue(max_sends=1)
+
+    recipient = state["recipients"][0]
+    assert recipient["status"] == "replied"
+    assert recipient["sequence_complete"] is True
+    assert recipient["next_followup_at"] is None
+    assert state["pitched_emails"]["lead@example.com"]["status"] == "replied"
+
+    clock["now"] += timedelta(days=4)
+    outreach.process_queue(max_sends=1)
+    assert len(captured) == 1

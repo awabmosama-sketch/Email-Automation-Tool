@@ -124,6 +124,19 @@ def _authenticate(server, settings: dict) -> None:
     server.login(settings["user"], settings["password"])
 
 
+def _connection_help(settings: dict) -> str:
+    host = str(settings.get("host") or "").strip()
+    if "@" in host:
+        return (
+            "The server name looks like an email address. Enter the outgoing mail "
+            "server provided by your email provider instead."
+        )
+    return (
+        f"We couldn't reach {host or 'your email provider'}. Check the outgoing "
+        "server name, port, and secure connection settings, then try again."
+    )
+
+
 def sending_domain(provider: str | None = None) -> str:
     user = _get_smtp_settings(provider)["user"]
     return user.rsplit("@", 1)[-1].strip().lower() if "@" in user else ""
@@ -140,6 +153,7 @@ def _message_from_settings(
     message_id: str | None = None,
     in_reply_to: str | None = None,
     references: str | None = None,
+    thread_index: str | None = None,
 ):
     from_name = sender_name or config.SENDER_NAME
     from_email = settings.get("from_email") or settings["user"]
@@ -162,6 +176,8 @@ def _message_from_settings(
         msg["In-Reply-To"] = in_reply_to
     if references:
         msg["References"] = references
+    if thread_index:
+        msg["Thread-Index"] = thread_index
 
     unsubscribe_targets = []
     if unsubscribe_url:
@@ -193,9 +209,9 @@ def deliver_message(
 ) -> tuple[bool, str]:
     """Low-level delivery used by both .env senders and saved sender accounts."""
     if not settings.get("host") or not settings.get("user"):
-        return False, "The sending account is missing an SMTP host or username."
+        return False, "This email account needs an outgoing mail server and email address."
     if not settings.get("oauth_token") and not settings.get("password"):
-        return False, "The sending account is missing an SMTP password or OAuth token."
+        return False, "Enter the password required by your email provider."
 
     try:
         msg = _message_from_settings(
@@ -217,20 +233,17 @@ def deliver_message(
     except smtplib.SMTPAuthenticationError as error:
         logger.error("SMTP authentication failed: %s", error)
         return False, (
-            "SMTP authentication failed. Check the username and app password, "
-            "or reconnect OAuth if the token was revoked."
+            "We couldn't sign in to this email account. Check the email address "
+            "and password; some providers require an app password."
         )
     except smtplib.SMTPRecipientsRefused as error:
         return False, f"The recipient was refused by the mail server: {error}"
-    except smtplib.SMTPException as error:
+    except smtplib.SMTPException:
         logger.exception("Email send failed")
-        return False, f"SMTP error: {error}" if str(error) else "Unknown SMTP error."
-    except OSError as error:
-        logger.exception("SMTP connection failed")
-        return False, (
-            f"Could not connect to {settings.get('host')}:{settings.get('port')} "
-            f"({settings.get('security')}). {error}"
-        )
+        return False, "Your email provider couldn't complete the send. Check the account settings and try again."
+    except OSError:
+        logger.exception("Email server connection failed")
+        return False, _connection_help(settings)
     except Exception as error:
         logger.exception("Email send failed")
         return False, str(error) or "Unknown SMTP error."
@@ -344,6 +357,7 @@ def send_account_email(
     message_id: str | None = None,
     in_reply_to: str | None = None,
     references: str | None = None,
+    thread_index: str | None = None,
 ) -> tuple[bool, str, str]:
     """Sends through a saved sender account.
 
@@ -370,6 +384,7 @@ def send_account_email(
             message_id=message_id,
             in_reply_to=in_reply_to,
             references=references,
+            thread_index=thread_index,
         )
         with _smtp_connection(settings) as server:
             _authenticate(server, settings)
@@ -407,28 +422,33 @@ def test_account(account: dict) -> tuple[bool, str]:
     """Connects and authenticates without sending. Returns ``(ok, message)``."""
     settings = _settings_from_account(account)
     if not settings["host"] or not settings["user"]:
-        return False, "This sender is missing its SMTP host or username."
+        return False, "Add an outgoing mail server and email address for this account."
     if not settings["oauth_token"] and not settings["password"]:
-        return False, "This sender is missing its SMTP password or OAuth token."
+        return False, "Enter the password required by your email provider."
+    if "@" in str(settings["host"]):
+        return False, _connection_help(settings)
 
     server = None
     try:
         server = _smtp_connection(settings)
         _authenticate(server, settings)
         server.noop()
-        return True, "SMTP login succeeded."
+        return True, "Email account connected."
     except smtplib.SMTPAuthenticationError:
-        return False, "SMTP authentication failed. Check the username and app password."
-    except smtplib.SMTPException as error:
-        return False, f"SMTP error: {error}" if str(error) else "Unknown SMTP error."
-    except OSError as error:
         return (
-            False,
-            f"Could not connect to {settings['host']}:{settings['port']} "
-            f"({settings['security']}). {error}",
+        False,
+        "We couldn't sign in to this email account. Check the email address and "
+        "password; some providers require an app password.",
         )
-    except Exception as error:  # noqa: BLE001 - report any adapter failure
-        return False, str(error) or "Unknown SMTP error."
+    except smtplib.SMTPException:
+        logger.exception("Email provider connection check failed")
+        return False, "Your email provider couldn't complete the check. Check the account settings and try again."
+    except OSError:
+        logger.exception("Email server connection check failed")
+        return False, _connection_help(settings)
+    except Exception:  # noqa: BLE001 - report any adapter failure without leaking internals
+        logger.exception("Email account connection check failed")
+        return False, "We couldn't check this email account. Review the settings and try again."
     finally:
         if server is not None:
             try:

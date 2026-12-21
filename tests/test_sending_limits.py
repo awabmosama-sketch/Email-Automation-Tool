@@ -112,6 +112,7 @@ def test_claim_due_respects_the_remaining_global_budget(monkeypatch):
         _recipient("queued_1", "queued"),
         {**_recipient("queued_2", "queued"), "campaign_id": "cmp_2"},
     ]
+    monkeypatch.setattr(outreach.database, "is_configured", lambda: False)
     monkeypatch.setattr(outreach, "_mutate", lambda mutator: mutator(state))
 
     claims = outreach.claim_due()

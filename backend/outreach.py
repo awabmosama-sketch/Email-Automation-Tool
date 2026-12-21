@@ -26,7 +26,15 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
-from . import config, credential_crypto, database, pitch_ledger, suppressions, warmup
+from . import (
+    config,
+    credential_crypto,
+    database,
+    message_id_store,
+    pitch_ledger,
+    suppressions,
+    warmup,
+)
 from .sender import send_account_email, wrap_in_html
 from .sheets import TARGET_FIELDS
 from .unsubscribe import build_unsubscribe_url
@@ -174,6 +182,28 @@ def has_replied(recipient: dict) -> bool:
     return recipient.get("status") == REPLIED_STATUS or bool(recipient.get("replied_at"))
 
 
+def _record_replied_claim(recipient_id: str) -> bool:
+    """Revalidates a claimed message immediately before handing it to SMTP."""
+    now = _iso()
+
+    def mutator(state: dict[str, Any]) -> bool:
+        recipient = _find(state["recipients"], recipient_id)
+        if not recipient or not has_replied(recipient):
+            return False
+        recipient["status"] = REPLIED_STATUS
+        recipient["sequence_complete"] = True
+        recipient["next_followup_at"] = None
+        recipient["sequence_stop_reason"] = (
+            recipient.get("sequence_stop_reason")
+            or "Follow-up sequence stopped: reply detected."
+        )
+        recipient["updated_at"] = now
+        pitch_ledger.mark_status(recipient.get("email", ""), REPLIED_STATUS, state=state)
+        return True
+
+    return _mutate(mutator)
+
+
 def imap_config(sender: dict[str, Any]) -> dict[str, Any]:
     """Resolves the effective IMAP endpoint, applying provider defaults."""
     provider = str(sender.get("provider") or "smtp").strip().lower()
@@ -212,6 +242,8 @@ def _message_id_for(sender: dict[str, Any]) -> str:
 
 def _recipient_defaults(recipient: dict[str, Any]) -> dict[str, Any]:
     recipient.setdefault("message_id", "")
+    recipient.setdefault("thread_index", "")
+    recipient.setdefault("thread_index_prefix", "")
     references = recipient.get("thread_references")
     if not isinstance(references, list):
         references = []
@@ -228,6 +260,7 @@ def _recipient_defaults(recipient: dict[str, Any]) -> dict[str, Any]:
     recipient.setdefault("reply_message_id", None)
     recipient.setdefault("reply_snippet", None)
     recipient.setdefault("reply_kind", None)
+    recipient.setdefault("reply_match_method", None)
     recipient.setdefault("bounce_reason", "")
     recipient.setdefault("deduped_by_campaign", None)
     recipient.setdefault("deduped_by_campaign_name", "")
@@ -294,6 +327,7 @@ def _normalise(state: dict[str, Any]) -> dict[str, Any]:
     # The pitched-email ledger rides along in the same document in file mode.
     if not isinstance(state.get(pitch_ledger.LEDGER_KEY), dict):
         state[pitch_ledger.LEDGER_KEY] = {}
+    message_id_store.ensure_stores(state)
     for campaign in state["campaigns"]:
         _campaign_defaults(campaign)
     for recipient in state["recipients"]:
@@ -801,8 +835,17 @@ def _initial_send_time(campaign: dict[str, Any]) -> datetime:
 # ---------------------------------------------------------------------------
 
 def public_sender(sender: dict[str, Any]) -> dict[str, Any]:
-    view = {key: value for key, value in sender.items() if key != "password"}
+    secret_keys = {
+        "password",
+        "oauth_token",
+        "gmail_refresh_token",
+        "gmail_client_secret",
+    }
+    view = {key: value for key, value in sender.items() if key not in secret_keys}
     view["has_password"] = bool(sender.get("password"))
+    view["has_oauth_token"] = bool(
+        sender.get("oauth_token") or sender.get("gmail_refresh_token")
+    )
     view["domain"] = (sender.get("email") or "").rsplit("@", 1)[-1].lower()
     # Older JSON rows have no warm-up fields; expose the defaults without
     # writing them back, so a pre-migration sender keeps full volume.
@@ -815,11 +858,21 @@ def public_sender(sender: dict[str, Any]) -> dict[str, Any]:
     view.setdefault("imap_security", "")
     view.setdefault("imap_username", "")
     view.setdefault("imap_enabled", False)
+    view.setdefault("imap_folders", [])
     view.setdefault("last_imap_checked_at", None)
     view.setdefault("last_imap_error", None)
     view.setdefault("last_imap_error_kind", None)
     view.setdefault("last_imap_uid", None)
     view.setdefault("imap_processed_ids", [])
+    view.setdefault("gmail_push_enabled", False)
+    view.setdefault("gmail_pubsub_topic", "")
+    view.setdefault("gmail_watch_labels", [])
+    view.setdefault("gmail_watch_status", None)
+    view.setdefault("gmail_watch_expiration", None)
+    view.setdefault("gmail_watch_updated_at", None)
+    view.setdefault("gmail_history_id", None)
+    view.setdefault("gmail_last_synced_at", None)
+    view.setdefault("gmail_last_error", None)
     # Keep the curve in one place: clients render these values instead of
     # re-deriving the cap, so the API and the queue can never disagree.
     view["warmup_active"] = warmup.warmup_active(sender)
@@ -1296,10 +1349,17 @@ def claim_due(per_campaign: int = 1) -> list[dict[str, Any]]:
                         if item
                     ]
                     new_message_id = _message_id_for(sender)
+                    thread_index = str(
+                        recipient.get("thread_index") or ""
+                    ) or message_id_store.generate_thread_index()
                     references.append(new_message_id)
                     recipient["followup_step"] = step + 1
                     recipient["thread_references"] = references
                     recipient["message_id"] = new_message_id
+                    recipient["thread_index"] = thread_index
+                    recipient["thread_index_prefix"] = (
+                        message_id_store.thread_index_guid_prefix(thread_index)
+                    )
                     original_subject = str(recipient.get("subject") or "").strip()
                     if not original_subject:
                         original_subject = render_template(
@@ -1315,7 +1375,14 @@ def claim_due(per_campaign: int = 1) -> list[dict[str, Any]]:
                 else:
                     claim_template = template
                     new_message_id = _message_id_for(sender)
+                    thread_index = str(
+                        recipient.get("thread_index") or ""
+                    ) or message_id_store.generate_thread_index()
                     recipient["message_id"] = new_message_id
+                    recipient["thread_index"] = thread_index
+                    recipient["thread_index_prefix"] = (
+                        message_id_store.thread_index_guid_prefix(thread_index)
+                    )
                     if not recipient.get("thread_references"):
                         recipient["thread_references"] = [new_message_id]
                     recipient["followup_step"] = int(
@@ -1372,6 +1439,20 @@ def claim_due(per_campaign: int = 1) -> list[dict[str, Any]]:
                 recipient["attempts"] = int(recipient.get("attempts") or 0) + 1
                 recipient["updated_at"] = _iso(now)
                 campaign["last_activity_at"] = _iso(now)
+                # Persist the outbound Message-ID + Thread-Index before SMTP handoff
+                # so even a reply arriving mid-send matches via thread headers.
+                message_id_store.record_sent_message(
+                    state,
+                    message_id=new_message_id,
+                    recipient_id=str(recipient.get("id") or ""),
+                    campaign_id=str(campaign.get("id") or ""),
+                    sender_id=str(sender.get("id") or ""),
+                    email=str(recipient.get("email") or ""),
+                    subject=claim_subject,
+                    sent_at=_iso(now),
+                    thread_index=thread_index,
+                    references=list(recipient.get("thread_references") or []),
+                )
                 claims.append(
                     {
                         "campaign": copy.deepcopy(campaign),
@@ -1383,6 +1464,7 @@ def claim_due(per_campaign: int = 1) -> list[dict[str, Any]]:
                         "message_id": new_message_id,
                         "in_reply_to": in_reply_to,
                         "references": references_header,
+                        "thread_index": thread_index,
                         "is_followup": is_followup,
                         "followup_step": recipient["followup_step"],
                     }
@@ -1423,6 +1505,7 @@ def finish_send(
     subject: str = "",
     message_id: str = "",
     thread_references: list[str] | None = None,
+    thread_index: str = "",
 ) -> dict[str, Any]:
     now = _now()
 
@@ -1431,9 +1514,10 @@ def finish_send(
         recipient = _find(state["recipients"], recipient_id)
         if not campaign or not recipient:
             return {"ok": False}
-        recipient["status"] = status
+        reply_detected = has_replied(recipient)
+        recipient["status"] = REPLIED_STATUS if reply_detected else status
         recipient["updated_at"] = _iso(now)
-        recipient["error"] = (error or "")[:500]
+        recipient["error"] = "" if reply_detected else (error or "")[:500]
         if status in SENT_STATUSES:
             recipient["sent_at"] = _iso(now)
         if subject:
@@ -1442,8 +1526,33 @@ def finish_send(
             recipient["message_id"] = message_id
         if thread_references is not None:
             recipient["thread_references"] = list(thread_references)
+        if thread_index:
+            recipient["thread_index"] = thread_index
+            recipient["thread_index_prefix"] = (
+                message_id_store.thread_index_guid_prefix(thread_index)
+            )
+        if status in SENT_STATUSES and (message_id or recipient.get("message_id")):
+            message_id_store.record_sent_message(
+                state,
+                message_id=str(message_id or recipient.get("message_id") or ""),
+                recipient_id=recipient_id,
+                campaign_id=campaign_id,
+                sender_id=str(recipient.get("sender_id") or ""),
+                email=str(recipient.get("email") or ""),
+                subject=str(recipient.get("subject") or subject or ""),
+                sent_at=str(recipient.get("sent_at") or _iso(now)),
+                thread_index=str(recipient.get("thread_index") or thread_index or ""),
+                references=list(recipient.get("thread_references") or []),
+            )
 
-        if status in SENT_STATUSES:
+        if reply_detected:
+            recipient["sequence_complete"] = True
+            recipient["next_followup_at"] = None
+            recipient["sequence_stop_reason"] = (
+                recipient.get("sequence_stop_reason")
+                or "Follow-up sequence stopped: reply detected."
+            )
+        elif status in SENT_STATUSES:
             followups = _followup_steps(campaign)
             step = int(recipient.get("followup_step") or 0)
             if followups and step < len(followups):
@@ -1477,7 +1586,20 @@ def finish_send(
         # another campaign can still pitch the address.
         initial_send = int(recipient.get("followup_step") or 0) == 0
         ledger_email = recipient.get("email", "")
-        if status in SENT_STATUSES and initial_send:
+        if reply_detected:
+            if status in SENT_STATUSES and initial_send:
+                pitch_ledger.record_pitch(
+                    ledger_email,
+                    campaign_id,
+                    campaign.get("name", ""),
+                    recipient_id,
+                    recipient.get("sent_at"),
+                    message_id=str(recipient.get("message_id") or ""),
+                    status="sent",
+                    state=state,
+                )
+            pitch_ledger.mark_status(ledger_email, REPLIED_STATUS, state=state)
+        elif status in SENT_STATUSES and initial_send:
             pitch_ledger.record_pitch(
                 ledger_email,
                 campaign_id,
@@ -1494,7 +1616,6 @@ def finish_send(
             pitch_ledger.release_pitch(ledger_email, campaign_id, state=state)
 
         campaign["last_activity_at"] = _iso(now)
-        _add_event(state, campaign, recipient, status, error or subject, now)
 
         recipients = [
             item
@@ -1518,7 +1639,9 @@ def finish_send(
             ):
                 campaign["status"] = "completed"
                 campaign["completed_at"] = _iso(now)
-        return {"ok": True, "status": status}
+        if not reply_detected:
+            _add_event(state, campaign, recipient, status, error or subject, now)
+        return {"ok": True, "status": recipient["status"]}
 
     return _mutate(mutator)
 
@@ -1539,6 +1662,9 @@ def process_queue(max_sends: int = 10) -> dict[str, Any]:
         message_id = claim.get("message_id") or _message_id_for(sender)
         in_reply_to = claim.get("in_reply_to") or ""
         references = claim.get("references") or ""
+        thread_index = str(
+            claim.get("thread_index") or recipient.get("thread_index") or ""
+        )
         thread_references = list(
             recipient.get("thread_references") or [message_id]
         )
@@ -1613,6 +1739,9 @@ def process_queue(max_sends: int = 10) -> dict[str, Any]:
                 body, sender.get("name") or config.SENDER_NAME, unsubscribe_url or None
             )
             sending_account = decrypt_sender_account(sender)
+            if _record_replied_claim(recipient["id"]):
+                results.append({"email": email, "status": REPLIED_STATUS})
+                continue
             sent, send_error, kind = send_account_email(
                 sending_account,
                 email,
@@ -1623,9 +1752,10 @@ def process_queue(max_sends: int = 10) -> dict[str, Any]:
                 message_id=message_id,
                 in_reply_to=in_reply_to or None,
                 references=references or None,
+                thread_index=thread_index or None,
             )
             status = "sent" if sent else ("bounced" if kind == "bounced" else "failed")
-            finish_send(
+            finished = finish_send(
                 campaign["id"],
                 recipient["id"],
                 status,
@@ -1633,8 +1763,20 @@ def process_queue(max_sends: int = 10) -> dict[str, Any]:
                 subject,
                 message_id=message_id if sent else "",
                 thread_references=thread_references if sent else None,
+                thread_index=thread_index if sent else "",
             )
-            results.append({"email": email, "status": status, "error": send_error})
+            result_status = (
+                finished.get("status", status)
+                if isinstance(finished, dict)
+                else status
+            )
+            results.append(
+                {
+                    "email": email,
+                    "status": result_status,
+                    "error": send_error,
+                }
+            )
         except Exception as error:
             logger.exception("Campaign send crashed for %s", email)
             try:
@@ -2027,6 +2169,27 @@ def _clean_sender(payload: dict[str, Any], existing: dict[str, Any] | None = Non
     processed_ids = existing.get("imap_processed_ids")
     if not isinstance(processed_ids, list):
         processed_ids = []
+    raw_folders = payload.get("imap_folders", existing.get("imap_folders", []))
+    imap_folders = (
+        [str(item).strip()[:120] for item in raw_folders if str(item).strip()]
+        if isinstance(raw_folders, list)
+        else []
+    )
+    raw_watch_labels = payload.get(
+        "gmail_watch_labels", existing.get("gmail_watch_labels", [])
+    )
+    gmail_watch_labels = (
+        [str(item).strip()[:60] for item in raw_watch_labels if str(item).strip()]
+        if isinstance(raw_watch_labels, list)
+        else []
+    )
+
+    def _keep_or_encrypt(field: str) -> str:
+        val = payload.get(field)
+        if val is None or val == "":
+            return str(existing.get(field, "") or "")
+        return credential_crypto.encrypt(str(val))
+
     return {
         "email": email,
         "name": name,
@@ -2036,6 +2199,25 @@ def _clean_sender(payload: dict[str, Any], existing: dict[str, Any] | None = Non
         "security": security,
         "username": username,
         "password": str(password or ""),
+        "oauth_token": _keep_or_encrypt("oauth_token"),
+        "gmail_refresh_token": _keep_or_encrypt("gmail_refresh_token"),
+        "gmail_client_secret": _keep_or_encrypt("gmail_client_secret"),
+        "gmail_client_id": str(
+            payload.get("gmail_client_id", existing.get("gmail_client_id", "")) or ""
+        ).strip()[:255],
+        "gmail_push_enabled": _bool(
+            payload.get("gmail_push_enabled", existing.get("gmail_push_enabled", False))
+        ),
+        "gmail_pubsub_topic": str(
+            payload.get("gmail_pubsub_topic", existing.get("gmail_pubsub_topic", "")) or ""
+        ).strip()[:255],
+        "gmail_watch_labels": gmail_watch_labels,
+        "gmail_watch_status": existing.get("gmail_watch_status"),
+        "gmail_watch_expiration": existing.get("gmail_watch_expiration"),
+        "gmail_watch_updated_at": existing.get("gmail_watch_updated_at"),
+        "gmail_history_id": existing.get("gmail_history_id"),
+        "gmail_last_synced_at": existing.get("gmail_last_synced_at"),
+        "gmail_last_error": existing.get("gmail_last_error"),
         "brand": str(payload.get("brand", existing.get("brand", "")) or "").strip()[:100],
         "dkim_selector": str(
             payload.get("dkim_selector", existing.get("dkim_selector", "")) or ""
@@ -2052,6 +2234,7 @@ def _clean_sender(payload: dict[str, Any], existing: dict[str, Any] | None = Non
         "imap_security": imap_security,
         "imap_username": imap_username,
         "imap_enabled": imap_enabled,
+        "imap_folders": imap_folders,
         "last_imap_checked_at": existing.get("last_imap_checked_at"),
         "last_imap_error": existing.get("last_imap_error"),
         "last_imap_error_kind": existing.get("last_imap_error_kind"),
@@ -2164,6 +2347,13 @@ def decrypt_sender_account(
     decrypted["password"] = plaintext
     if migrated and persist and account.get("id"):
         _persist_migrated_password(str(account["id"]), migrated)
+    for secret_field in ("oauth_token", "gmail_refresh_token", "gmail_client_secret"):
+        raw_secret = account.get(secret_field)
+        if not raw_secret:
+            continue
+        if credential_crypto.is_encrypted(raw_secret):
+            value, _ = credential_crypto.decrypt_and_migrate(raw_secret, sender_id)
+            decrypted[secret_field] = value
     return decrypted
 
 
@@ -2704,17 +2894,23 @@ def _reply_loop() -> None:
     # top-level import here would be circular.
     from . import reply_tracker
 
+    loop_sleep = max(15, min(30, config.REPLY_POLL_FALLBACK_SECONDS))
     logger.info(
-        "IMAP reply poller started (every %ss)", config.IMAP_POLL_INTERVAL_SECONDS
+        "Reply safety-net poller started (tick=%ss; active_gmail=%ss active_imap=%ss fallback=%ss)",
+        loop_sleep,
+        config.REPLY_POLL_GMAIL_ACTIVE_SECONDS,
+        config.REPLY_POLL_IMAP_ACTIVE_SECONDS,
+        config.REPLY_POLL_FALLBACK_SECONDS,
     )
     while not _reply_stop.is_set():
         try:
-            reply_tracker.imap_poll_once()
+            reply_tracker.reconcile_watchers()
+            reply_tracker.poll_due_senders()
         except Exception:
-            # imap_poll_once() already isolates per-sender failures; this is a
+            # poll_due_senders() already isolates per-sender failures; this is a
             # last-resort guard so the poller thread can never die.
-            logger.exception("IMAP reply poll failed")
-        if _reply_stop.wait(config.IMAP_POLL_INTERVAL_SECONDS):
+            logger.exception("Reply safety-net poll failed")
+        if _reply_stop.wait(loop_sleep):
             break
 
 
@@ -2744,8 +2940,11 @@ def start_worker() -> None:
             target=_worker_loop, name="outreach-queue", daemon=True
         )
         _worker_thread.start()
-        # The reply poller rides the same long-lived process. Vercel has no
-        # worker (the early return above), so it uses POST /api/replies/tick.
+        # Start Gmail push watch scheduler + persistent IMAP IDLE watchers,
+        # alongside the always-on adaptive polling safety net.
+        from . import reply_tracker
+
+        reply_tracker.start_watchers()
         if _reply_thread is None or not _reply_thread.is_alive():
             _reply_stop.clear()
             _reply_thread = threading.Thread(
@@ -2758,6 +2957,12 @@ def stop_worker() -> None:
     global _worker_thread, _reply_thread
     _worker_stop.set()
     _reply_stop.set()
+    try:
+        from . import reply_tracker
+
+        reply_tracker.stop_watchers()
+    except Exception:
+        logger.exception("Error stopping reply watchers")
     with _worker_lock:
         if _worker_thread and _worker_thread.is_alive():
             _worker_thread.join(timeout=2)

@@ -33,6 +33,7 @@ from starlette.concurrency import run_in_threadpool
 from . import config
 from . import database
 from . import documents as document_store
+from . import gmail_watcher
 from . import outreach
 from . import reply_tracker
 from . import warmup
@@ -201,6 +202,27 @@ def _scheduler_authorized(request: Request) -> bool:
     return bool(provided) and _safe_equal(provided, expected)
 
 
+def _gmail_webhook_authorized(request: Request) -> bool:
+    expected = config.GMAIL_WEBHOOK_SECRET or config.QUEUE_TICK_SECRET
+    if not expected:
+        return False
+    provided = (
+        request.headers.get("x-gmail-webhook-secret")
+        or request.headers.get("x-queue-secret")
+        or ""
+    ).strip()
+    authorization = (request.headers.get("authorization") or "").strip()
+    if not provided and authorization.lower().startswith("bearer "):
+        provided = authorization[7:].strip()
+    if not provided:
+        provided = (
+            request.query_params.get("token")
+            or request.query_params.get("secret")
+            or ""
+        ).strip()
+    return bool(provided) and _safe_equal(provided, expected)
+
+
 def _login_allowed(client_ip: str) -> bool:
     now = time.time()
     if len(_login_attempts) > 5000:
@@ -232,6 +254,8 @@ async def require_session(request: Request, call_next):
         "/api/replies/tick",
         "/api/outreach/webhook",
     } and _scheduler_authorized(request):
+        return await call_next(request)
+    if path == "/api/replies/gmail-push" and _gmail_webhook_authorized(request):
         return await call_next(request)
 
     if _session_email(request):
@@ -445,6 +469,14 @@ class SenderRequest(BaseModel):
     imap_security: str = Field(default="", max_length=20)
     imap_username: str = Field(default="", max_length=320)
     imap_enabled: bool = False
+    imap_folders: list[str] = Field(default_factory=list)
+    oauth_token: str = Field(default="", max_length=4000)
+    gmail_refresh_token: str = Field(default="", max_length=4000)
+    gmail_client_id: str = Field(default="", max_length=255)
+    gmail_client_secret: str = Field(default="", max_length=1000)
+    gmail_push_enabled: bool = False
+    gmail_pubsub_topic: str = Field(default="", max_length=255)
+    gmail_watch_labels: list[str] = Field(default_factory=list)
 
 
 class SenderTestRequest(BaseModel):
@@ -893,6 +925,8 @@ def health() -> dict[str, Any]:
         "app_base_url_configured": bool(config.APP_BASE_URL),
         "auth_enabled": config.auth_enabled(),
         "google_sheets_configured": bool(config.GOOGLE_SHEETS_API_KEY),
+        "gmail_push_enabled": config.GMAIL_PUSH_ENABLED,
+        "gmail_pubsub_topic_configured": bool(config.GMAIL_PUBSUB_TOPIC),
         "queue_worker_enabled": config.QUEUE_WORKER_ENABLED,
         "cron_secret_configured": bool(config.QUEUE_TICK_SECRET),
         "warmup_active": warmup.warmup_active(default_sender),
@@ -1753,24 +1787,23 @@ def test_sender(sender_id: str, payload: SenderTestRequest, request: Request) ->
         if not is_valid_format(recipient) or is_blocked_domain(recipient):
             raise HTTPException(status_code=422, detail="Enter a valid test recipient address.")
         html = wrap_in_html(
-            "This is a test message from your Email Automation sender account.\n\n"
-            f"SMTP host: {account.get('host')}:{account.get('port')}\n"
-            f"From: {account.get('email')}",
+            "This is a sample message from your Abdion email account. "
+            "If you received it, your account is ready to send.",
             account.get("name") or config.SENDER_NAME,
         )
         sent, error, _ = send_account_email(
             account,
             recipient,
-            f"SMTP test from {account.get('email')}",
+            f"Sample email from {account.get('email')}",
             html,
-            "This is a test message from your Email Automation sender account.",
+            "This is a sample message from your Abdion email account. If you received it, your account is ready to send.",
         )
         return {
             "ok": sent,
             "message": (
-                f"Test email sent to {recipient}."
+                f"Sample email sent to {recipient}."
                 if sent
-                else f"Test email failed: {error}"
+                else f"We couldn't send the sample email: {error}"
             ),
         }
     ok, message = test_account(account)
@@ -2005,6 +2038,36 @@ def replies_tick(request: Request) -> dict[str, Any]:
     ):
         raise HTTPException(status_code=401, detail="Authentication required.")
     return reply_tracker.imap_poll_once()
+
+
+@app.post("/api/replies/gmail-push")
+async def gmail_push_webhook(request: Request) -> dict[str, Any]:
+    """Cloud Pub/Sub push webhook for Gmail users.watch notifications."""
+    if not _gmail_webhook_authorized(request):
+        raise HTTPException(status_code=401, detail="Invalid webhook secret.")
+    try:
+        payload = await request.json()
+    except Exception as error:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload.") from error
+    return await run_in_threadpool(gmail_watcher.handle_pubsub_notification, payload)
+
+
+@app.post("/api/replies/gmail-watch/renew")
+def renew_gmail_watches(request: Request) -> dict[str, Any]:
+    """Triggers immediate Gmail users.watch registration/renewal."""
+    if (
+        config.auth_enabled()
+        and not _scheduler_authorized(request)
+        and not _session_email(request)
+    ):
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    return {"ok": True, "watches": gmail_watcher.renew_due_watches()}
+
+
+@app.get("/api/replies/status")
+def replies_status() -> dict[str, Any]:
+    """Reports per-sender push/IDLE/polling-cadence health."""
+    return reply_tracker.watchers_status()
 
 
 @app.post("/api/outreach/webhook")

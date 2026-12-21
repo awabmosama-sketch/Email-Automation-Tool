@@ -162,6 +162,72 @@ IMAP_POLL_INTERVAL_SECONDS = _env_int(
     "IMAP_POLL_INTERVAL_SECONDS", 600, minimum=10, maximum=86400
 )
 
+# Adaptive polling safety-net cadences (always on regardless of push/IDLE).
+# Active push/IDLE -> Gmail 10-15 min (default 12 min), IMAP ~3 min.
+# Unavailable/failed push/IDLE -> fast fallback 1-5 min (default 2 min).
+REPLY_POLL_GMAIL_ACTIVE_SECONDS = _env_int(
+    "REPLY_POLL_GMAIL_ACTIVE_SECONDS", 720, minimum=60, maximum=3600
+)
+REPLY_POLL_IMAP_ACTIVE_SECONDS = _env_int(
+    "REPLY_POLL_IMAP_ACTIVE_SECONDS", 180, minimum=30, maximum=3600
+)
+REPLY_POLL_FALLBACK_SECONDS = _env_int(
+    "REPLY_POLL_FALLBACK_SECONDS", 120, minimum=15, maximum=600
+)
+
+# IMAP IDLE settings for non-Gmail IMAP senders.
+IMAP_IDLE_ENABLED = _env_bool("IMAP_IDLE_ENABLED", True)
+# RFC 2177 recommends reissuing IDLE at least every 29 minutes (1740s).
+IMAP_IDLE_REFRESH_SECONDS = _env_int(
+    "IMAP_IDLE_REFRESH_SECONDS", 1680, minimum=60, maximum=1740
+)
+IMAP_IDLE_KEEPALIVE_SECONDS = _env_int(
+    "IMAP_IDLE_KEEPALIVE_SECONDS", 300, minimum=30, maximum=1740
+)
+IMAP_IDLE_BACKOFF_MIN_SECONDS = _env_int(
+    "IMAP_IDLE_BACKOFF_MIN_SECONDS", 5, minimum=1, maximum=300
+)
+IMAP_IDLE_BACKOFF_MAX_SECONDS = _env_int(
+    "IMAP_IDLE_BACKOFF_MAX_SECONDS", 300, minimum=10, maximum=3600
+)
+IMAP_IDLE_FOLDERS = [
+    folder.strip()
+    for folder in os.getenv("IMAP_IDLE_FOLDERS", "INBOX").split(",")
+    if folder.strip()
+] or ["INBOX"]
+
+# Gmail API push (users.watch + Cloud Pub/Sub) settings.
+GMAIL_PUBSUB_TOPIC = os.getenv("GMAIL_PUBSUB_TOPIC", "").strip()
+GMAIL_PUBSUB_SUBSCRIPTION = os.getenv("GMAIL_PUBSUB_SUBSCRIPTION", "").strip()
+GMAIL_PUSH_ENABLED = _env_bool("GMAIL_PUSH_ENABLED", bool(GMAIL_PUBSUB_TOPIC))
+GMAIL_WATCH_LABELS = [
+    label.strip()
+    for label in os.getenv("GMAIL_WATCH_LABELS", "INBOX").split(",")
+    if label.strip()
+] or ["INBOX"]
+# Renew watches daily and whenever expiry is within 24 hours (Gmail cap is 7 days).
+GMAIL_WATCH_RENEW_BEFORE_SECONDS = _env_int(
+    "GMAIL_WATCH_RENEW_BEFORE_SECONDS", 86400, minimum=3600, maximum=518400
+)
+GMAIL_WATCH_CHECK_INTERVAL_SECONDS = _env_int(
+    "GMAIL_WATCH_CHECK_INTERVAL_SECONDS", 86400, minimum=300, maximum=86400
+)
+GMAIL_WEBHOOK_SECRET = os.getenv("GMAIL_WEBHOOK_SECRET", "").strip() or QUEUE_TICK_SECRET
+GMAIL_OAUTH_TOKEN_URI = (
+    os.getenv("GMAIL_OAUTH_TOKEN_URI", "https://oauth2.googleapis.com/token").strip()
+    or "https://oauth2.googleapis.com/token"
+)
+GMAIL_API_BASE_URL = (
+    os.getenv("GMAIL_API_BASE_URL", "https://gmail.googleapis.com/gmail/v1")
+    .strip()
+    .rstrip("/")
+)
+PUBSUB_API_BASE_URL = (
+    os.getenv("PUBSUB_API_BASE_URL", "https://pubsub.googleapis.com/v1")
+    .strip()
+    .rstrip("/")
+)
+
 # Campaign defaults: 5-10/hour and 30-50/day are the recommended warm-up
 # ranges. Randomized 4-12 minute gaps make sending look human.
 DEFAULT_HOURLY_LIMIT = _env_int(

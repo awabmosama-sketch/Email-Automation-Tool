@@ -23,9 +23,7 @@ const SENDER_DEFAULTS = {
     imapHostPlaceholder: "imap.yourdomain.com",
     imapPortPlaceholder: "993",
     hint:
-      "Sending from your own domain? Copy the host, port, and security mode from your mailbox host's SMTP settings " +
-      "(usually smtp.yourdomain.com or mail.yourdomain.com), use the full mailbox address as the username, " +
-      "then fill in SPF, DKIM, and DMARC for that domain below.",
+      "Using another email provider? Ask them for your outgoing mail server details. The server name is different from your email address.",
   },
   zoho: {
     host: "smtp.zoho.com",
@@ -40,8 +38,7 @@ const SENDER_DEFAULTS = {
     imapHostPlaceholder: "imap.zoho.com",
     imapPortPlaceholder: "993",
     hint:
-      "Zoho: smtp.zoho.com on 465 with SSL (or 587 with STARTTLS). Use a Zoho App Password and " +
-      "include:zoho.com as the SPF include.",
+      "Use your Zoho email address and an app password from Zoho. Connection details are filled in for you.",
   },
   gmail: {
     host: "smtp.gmail.com",
@@ -56,8 +53,7 @@ const SENDER_DEFAULTS = {
     imapHostPlaceholder: "imap.gmail.com",
     imapPortPlaceholder: "993",
     hint:
-      "Gmail: smtp.gmail.com on 465 with SSL. Use a 16-character Google App Password; " +
-      "the account needs 2-Step Verification enabled.",
+      "Use your Gmail address and an app password from Google. Two-step verification must be turned on.",
   },
 };
 
@@ -203,10 +199,10 @@ function renderCatchupStatus(settings = {}) {
   const status = $("catchup-status");
   const tick = settings.last_catchup_tick || "";
   if (status) {
-    status.textContent = `Last catch-up: ${timeAgo(tick)}`;
+    status.textContent = `Last check: ${timeAgo(tick)}`;
     status.title = tick
       ? new Date(tick).toLocaleString()
-      : "No catch-up has run yet.";
+      : "No check has run yet.";
   }
   renderCatchupHealth(
     settings.serverless_catchup_enabled !== false,
@@ -219,7 +215,7 @@ async function loadCatchupSettings() {
     renderCatchupStatus(await api("/api/settings/serverless"));
   } catch (error) {
     const status = $("catchup-status");
-    if (status) status.textContent = "Last catch-up: unavailable";
+    if (status) status.textContent = "Last check: unavailable";
   }
 }
 
@@ -266,8 +262,8 @@ function timeAgo(value) {
 }
 
 const ZOHO_IMAP_HINT =
-  "Zoho Free plan does not include IMAP access. Upgrade to Mail Lite, or switch " +
-  "this sender to a provider whose plan supports IMAP.";
+  "Zoho Free doesn't support checking this inbox for replies. Upgrade to Mail Lite, " +
+  "or use an email plan that includes inbox access.";
 
 function imapPlanHint(sender) {
   return sender?.provider === "zoho" && sender?.last_imap_error_kind === "auth"
@@ -275,20 +271,42 @@ function imapPlanHint(sender) {
     : "";
 }
 
+function connectionDetails(error) {
+  return error
+    ? `<details class="connection-details"><summary>Connection details</summary><span>${esc(
+        error
+      )}</span></details>`
+    : "";
+}
+
+function securityLabel(security) {
+  if (security === "ssl") return "Secure from the start";
+  if (security === "starttls") return "Secure after connecting";
+  if (security === "none") return "No security";
+  return "Provider default";
+}
+
+function renderImapFailure(box, error, hint = "") {
+  box.innerHTML =
+    `<span>Couldn't check for replies. Check the email address and password.` +
+    `${hint ? ` ${esc(hint)}` : ""}</span>${connectionDetails(error)}`;
+}
+
 function renderSenderImapHealth(sender) {
   const box = $("sender-imap-health");
   if (!box) return;
   if (!sender) {
-    box.innerHTML = `<span class="muted small">Save the sender, then test IMAP.</span>`;
+    box.innerHTML = `<span class="muted small">Save the account, then check reply tracking.</span>`;
     return;
   }
   const parts = [
     `<span class="muted small">Checked: ${esc(timeAgo(sender.last_imap_checked_at))}</span>`,
   ];
   if (sender.last_imap_error) {
-    parts.push(`<span class="imap-error">${esc(sender.last_imap_error)}</span>`);
+    parts.push(`<span class="imap-error">Reply tracking needs attention.</span>`);
+    parts.push(connectionDetails(sender.last_imap_error));
   } else if (sender.imap_enabled) {
-    parts.push(`<span class="imap-ok">No IMAP errors.</span>`);
+    parts.push(`<span class="imap-ok">No reply-tracking errors.</span>`);
   }
   const hint = imapPlanHint(sender);
   if (hint) parts.push(`<span class="imap-hint">${esc(hint)}</span>`);
@@ -498,6 +516,7 @@ async function refreshAll() {
   } catch (error) {
     showNotice(error.message || "Could not load the console.", "error");
   }
+  await loadFeatureAvailability();
 }
 
 /* ------------------------------------------------------------------ */
@@ -809,7 +828,8 @@ document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
   ["readiness-modal", "contacts-import-modal", "contacts-sheet-modal"].forEach((id) => {
     if (!$(id).classList.contains("hidden")) closeModal(id);
-  });
+    }
+  );
 });
 
 function setHealthChip(id, state, label) {
@@ -824,8 +844,8 @@ function renderCatchupHealth(enabled, tick) {
   const chip = $("health-catchup");
   if (chip) {
     chip.title = tick
-      ? `Last catch-up: ${new Date(tick).toLocaleString()}`
-      : "No catch-up has run yet.";
+      ? `Last check: ${new Date(tick).toLocaleString()}`
+      : "No check has run yet.";
   }
 }
 
@@ -839,15 +859,178 @@ function renderSystemHealth(data) {
   let imapLabel = "Not configured";
   if (tracked.length) {
     imapState = broken.length ? "bad" : "ok";
-    imapLabel = broken.length ? `Failed (${broken.length})` : `Connected (${tracked.length})`;
+    imapLabel = broken.length ? `Needs attention (${broken.length})` : `Active (${tracked.length})`;
   }
   setHealthChip("health-imap", imapState, imapLabel);
+  const imapChip = $("health-imap");
+  if (imapChip) {
+    imapChip.title = tracked.length
+      ? broken.length
+        ? broken[0].last_imap_error || "Reply tracking needs attention."
+        : "Reply tracking is active."
+      : "No account has reply tracking turned on. Open Email accounts → Reply tracking to enable it.";
+  }
 
   const health = $("stat-health");
   if (health) {
     const degraded = (workerActive ? 0 : 1) + (broken.length ? 1 : 0);
-    health.textContent = degraded ? "Degraded" : tracked.length ? "Healthy" : "Ready";
+    health.textContent = degraded ? "Needs attention" : tracked.length ? "Working" : "Ready";
   }
+}
+
+const featureAvailability = { health: null, replies: null };
+
+function availabilityRow(label, chipState, chipLabel, reason) {
+  return `<li><div><strong>${esc(label)}</strong></div><span class="health-chip ${chipState}">${esc(
+    chipLabel
+  )}</span><p class="availability-reason">${esc(reason)}</p></li>`;
+}
+
+function renderFeatureAvailability() {
+  const health = featureAvailability.health;
+  const replies = featureAvailability.replies;
+  const senders = (replies && replies.senders) || [];
+  const rows = [];
+
+  if (!health && !replies) {
+    rows.push(
+      availabilityRow(
+        "Feature status",
+        "unknown",
+        "Unknown",
+        "Status could not be checked. Click Refresh on the dashboard to try again."
+      )
+    );
+  } else {
+    const pushConfigured = Boolean(
+      health && health.gmail_push_enabled && health.gmail_pubsub_topic_configured
+    );
+    if (!pushConfigured) {
+      rows.push(
+        availabilityRow(
+          "Gmail push",
+          "warn",
+          "Not configured",
+          "Gmail push is off on the server (GMAIL_PUSH_ENABLED or GMAIL_PUBSUB_TOPIC is not set). Gmail replies are still checked by polling."
+        )
+      );
+    } else {
+      const active = senders.filter((sender) => sender.mode === "gmail_push");
+      const gmailAccounts = senders.filter((sender) => sender.provider === "gmail");
+      const failed = gmailAccounts.find((sender) => sender.gmail_last_error);
+      if (active.length) {
+        rows.push(
+          availabilityRow(
+            "Gmail push",
+            "ok",
+            `Active (${active.length})`,
+            "Gmail replies arrive through push. Polling still runs as a safety net."
+          )
+        );
+      } else if (failed) {
+        rows.push(
+          availabilityRow(
+            "Gmail push",
+            "warn",
+            "Watch failed",
+            `The Gmail watch could not start: ${failed.gmail_last_error}. Replies fall back to polling.`
+          )
+        );
+      } else if (gmailAccounts.length) {
+        rows.push(
+          availabilityRow(
+            "Gmail push",
+            "warn",
+            "No active watch",
+            "No Gmail watch is active yet. Turn on reply tracking for the Gmail account in Email accounts → Reply tracking, then reopen the dashboard. Replies fall back to polling."
+          )
+        );
+      } else {
+        rows.push(
+          availabilityRow(
+            "Gmail push",
+            "unknown",
+            "No Gmail account",
+            "Add a Gmail email account and turn on reply tracking to use Gmail push."
+          )
+        );
+      }
+    }
+
+    const idleActive = senders.filter((sender) => sender.mode === "imap_idle");
+    if (idleActive.length) {
+      rows.push(
+        availabilityRow(
+          "IMAP IDLE",
+          "ok",
+          `Active (${idleActive.length})`,
+          "Non-Gmail accounts get replies as soon as they arrive."
+        )
+      );
+    } else if (!senders.length) {
+      rows.push(
+        availabilityRow(
+          "IMAP IDLE",
+          "unknown",
+          "No email accounts",
+          "Add an email account and turn on reply tracking to check this feature."
+        )
+      );
+    } else {
+      const intervals = senders
+        .map((sender) => Number(sender.poll_interval_seconds || 0))
+        .filter((value) => value > 0);
+      const shortest = intervals.length
+        ? Math.max(1, Math.round(Math.min(...intervals) / 60))
+        : null;
+      const tracked = senders.some(
+        (sender) => sender.last_imap_checked_at || sender.last_imap_error || sender.gmail_watch_status
+      );
+      rows.push(
+        availabilityRow(
+          "IMAP IDLE",
+          "warn",
+          "Using polling",
+          `IMAP IDLE is not active. It needs a long-running server; on serverless hosting replies are checked by polling${
+            shortest ? ` about every ${shortest} min` : ""
+          }.${tracked ? "" : " Turn on reply tracking in Email accounts → Reply tracking."}`
+        )
+      );
+    }
+  }
+
+  rows.push(
+    availabilityRow(
+      "Follow-up plan",
+      "ok",
+      "Available",
+      "Campaigns → New campaign → Step 3 — Sequence, or a campaign's Settings tab → Email sequence."
+    )
+  );
+  rows.push(
+    availabilityRow(
+      "Cross-sender exclusion",
+      "ok",
+      "Always on",
+      "Already-pitched addresses show as Deduplicated. Filter by Deduplicated in a campaign's Email status tab."
+    )
+  );
+
+  const html = rows.join("");
+  ["feature-availability", "whats-new-availability"].forEach((id) => {
+    const target = $(id);
+    if (target) target.innerHTML = html;
+  });
+}
+
+async function loadFeatureAvailability() {
+  const [healthResult, repliesResult] = await Promise.allSettled([
+    api("/api/health"),
+    api("/api/replies/status"),
+  ]);
+  featureAvailability.health = healthResult.status === "fulfilled" ? healthResult.value : null;
+  featureAvailability.replies = repliesResult.status === "fulfilled" ? repliesResult.value : null;
+  renderFeatureAvailability();
 }
 
 function renderOverview(data) {
@@ -864,9 +1047,9 @@ function renderOverview(data) {
   }`;
 
   const settingsWorker = $("settings-worker");
-  if (settingsWorker) settingsWorker.textContent = data.queue_worker ? "active" : "cron mode";
+  if (settingsWorker) settingsWorker.textContent = data.queue_worker ? "Continuous" : "Scheduled";
   const settingsSmtp = $("settings-smtp");
-  if (settingsSmtp) settingsSmtp.textContent = "default (.env)";
+  if (settingsSmtp) settingsSmtp.textContent = "Default";
 
   const limits = data.limits || {};
   state.limits = limits;
@@ -886,10 +1069,10 @@ function renderOverview(data) {
   const workerText = $("worker-text");
   if (data.queue_worker) {
     worker.classList.add("ready");
-    workerText.textContent = "Worker active";
+    workerText.textContent = "Sending active";
   } else {
     worker.classList.remove("ready");
-    workerText.textContent = "Cron mode";
+    workerText.textContent = "Scheduled sending";
   }
 
   renderSystemHealth(data);
@@ -921,7 +1104,7 @@ function renderCampaigns() {
             campaign.status === "running"
               ? `<button type="button" class="btn btn-ghost btn-sm" data-act="pause" data-id="${esc(campaign.id)}">Pause</button>`
               : campaign.status === "completed"
-                ? `<button type="button" class="btn btn-ghost btn-sm" data-act="requeue" data-id="${esc(campaign.id)}">Requeue</button>`
+                ? `<button type="button" class="btn btn-ghost btn-sm" data-act="requeue" data-id="${esc(campaign.id)}">Try again</button>`
                 : `<button type="button" class="btn btn-ghost btn-sm" data-act="start" data-id="${esc(campaign.id)}">Start</button>`;
           return `
         <article class="entity-card campaign-card">
@@ -969,8 +1152,8 @@ async function startCampaign(campaign) {
       const dns = await api(`/api/senders/${encodeURIComponent(campaign.sender_id)}/deliverability`);
       if (!dns.authenticated) {
         const proceed = await confirmAction(
-          "DNS needs attention",
-          `SPF, DKIM, and DMARC are not all passing for ${dns.domain || "this domain"}. Starting now can hurt inbox placement.`,
+          "Domain setup needs attention",
+          `Some email-provider checks are not ready for ${dns.domain || "this domain"}. Starting now could make messages more likely to land in spam.`,
           "Start anyway"
         );
         if (!proceed) {
@@ -1037,9 +1220,9 @@ async function handleCampaignListClick(event) {
       await refreshAll();
     });
   } else if (act === "requeue") {
-    await withBusy(button, "Requeuing…", async () => {
+    await withBusy(button, "Preparing…", async () => {
       await api(`/api/campaigns/${encodeURIComponent(campaign.id)}/requeue`, { method: "POST" });
-      notify("Campaign requeued. Start it when you are ready.");
+      notify("Campaign is ready to try again. Start it when you are ready.");
       await refreshAll();
     });
   }
@@ -1532,14 +1715,14 @@ function senderTracking(sender) {
 function trackingChip(sender) {
   const tracking = senderTracking(sender);
   return `<span class="health-chip ${tracking.state}" title="${esc(
-    sender.last_imap_error || "IMAP reply tracking"
+    sender.last_imap_error ? "Reply tracking needs attention." : "Reply tracking"
   )}">${tracking.label}</span>`;
 }
 
 function renderSenders() {
   const list = $("sender-list");
   if (!state.senders.length) {
-    list.innerHTML = `<div class="empty">No sending accounts yet. Add an SMTP app password for the mailbox you send from.</div>`;
+    list.innerHTML = `<div class="empty">No email accounts yet. Add an account and its provider password to get started.</div>`;
     return;
   }
   list.innerHTML = state.senders
@@ -1560,7 +1743,7 @@ function renderSenders() {
               <h3>${esc(sender.email)} ${sender.has_password ? "" : statusChip("draft")}</h3>
               <p class="entity-sub">${esc(sender.name || "No display name")} · ${esc(
                 sender.provider
-              )} · ${esc(sender.host)}:${esc(sender.port)} ${esc(sender.security)}</p>
+              )} · ${esc(securityLabel(sender.security))}</p>
             </div>
             <div class="entity-actions">
               ${trackingChip(sender)}
@@ -1570,8 +1753,8 @@ function renderSenders() {
             </div>
           </div>
           <div class="entity-meta">
-            <span>DKIM <b>${esc(sender.dkim_selector || "auto")}</b></span>
-            <span>Caps <b>${esc(caps.join(" · ") || "unlimited")}</b></span>
+            <span>Message signature <b>${esc(sender.dkim_selector || "auto")}</b></span>
+            <span>Sending limits <b>${esc(caps.join(" · ") || "unlimited")}</b></span>
             <span>Timezone <b>${esc(sender.timezone || "UTC")}</b></span>
             ${
               sender.brand ? `<span>Brand <b>${esc(sender.brand)}</b></span>` : ""
@@ -1603,13 +1786,13 @@ function renderSenderDetail(sender) {
   chip.className = `health-chip ${tracking.state}`;
   chip.textContent = tracking.label;
   chip.title = sender.last_imap_error
-    ? sender.last_imap_error
+    ? "Reply tracking needs attention."
     : sender.last_imap_checked_at
       ? `Checked ${timeAgo(sender.last_imap_checked_at)}`
-      : "IMAP tracking is not enabled.";
-  $("sender-detail-sub").textContent = `${sender.name || "No display name"} · ${
-    sender.host
-  }:${sender.port} ${sender.security}`;
+      : "Reply tracking is not enabled.";
+  $("sender-detail-sub").textContent = `${sender.name || "No display name"} · ${securityLabel(
+    sender.security
+  )}`;
 
   const effectiveDaily = Number(sender.effective_daily_cap ?? sender.daily_limit ?? 0);
   const caps = [
@@ -1619,28 +1802,28 @@ function renderSenderDetail(sender) {
   const imapDetail = !sender.imap_enabled
     ? "Not enabled. Replies are not tracked for this sender."
     : sender.last_imap_error
-      ? `${sender.last_imap_error}`
+      ? "Reply tracking needs attention."
       : `Last checked ${timeAgo(sender.last_imap_checked_at)}.`;
 
   $("sender-overview-body").innerHTML = `
     <div class="sender-overview-grid">
       <div><span class="meta-label">From email</span><b>${esc(sender.email)}</b></div>
       <div><span class="meta-label">Provider</span><b>${esc(sender.provider)}</b></div>
-      <div><span class="meta-label">SMTP host</span><b>${esc(sender.host)}:${esc(sender.port)} ${esc(
+      <div><span class="meta-label">Outgoing mail server</span><b>${esc(sender.host)}:${esc(sender.port)} ${esc(
         sender.security
       )}</b></div>
-      <div><span class="meta-label">SMTP username</span><b>${esc(sender.username || sender.email)}</b></div>
+      <div><span class="meta-label">Sign-in email</span><b>${esc(sender.username || sender.email)}</b></div>
       <div><span class="meta-label">Display name</span><b>${esc(sender.name || "—")}</b></div>
       <div><span class="meta-label">Timezone</span><b>${esc(sender.timezone || "UTC")}</b></div>
       <div><span class="meta-label">Caps</span><b>${esc(caps)}</b></div>
       <div><span class="meta-label">Brand</span><b>${esc(sender.brand || "—")}</b></div>
       <div class="sender-overview-wide">
-        <span class="meta-label">IMAP tracking</span>
+        <span class="meta-label">Reply tracking</span>
         <b>${trackingChip(sender)} <span class="muted small">${esc(imapDetail)}</span></b>
       </div>
       ${
         sender.provider === "outlook"
-          ? `<div class="sender-overview-wide"><span class="meta-label">Warning</span><b>Microsoft 365 needs OAuth — this sender cannot authenticate with a password.</b></div>`
+          ? `<div class="sender-overview-wide"><span class="meta-label">Sign-in note</span><b>Microsoft 365 requires a different sign-in method and can't use a mailbox password.</b></div>`
           : ""
       }
     </div>`;
@@ -1699,16 +1882,16 @@ function renderSenderImapTest(result) {
   const box = $("sd-imap-result");
   if (!box) return;
   if (result.ok) {
-    box.textContent = `IMAP OK — ${Number(result.message_count || 0)} messages in the inbox.`;
+    box.textContent = `Reply tracking is connected — ${Number(result.message_count || 0)} messages found in the inbox.`;
     box.className = "notice info";
   } else {
     const hint =
       state.detailSender &&
       state.detailSender.provider === "zoho" &&
       result.error_kind === "auth"
-        ? ` ${ZOHO_IMAP_HINT}`
+        ? ZOHO_IMAP_HINT
         : "";
-    box.textContent = `${result.error || "IMAP test failed."}${hint}`;
+    renderImapFailure(box, result.error, hint);
     box.className = "notice error";
   }
   box.classList.remove("hidden");
@@ -1752,7 +1935,7 @@ $("sd-save-auth").addEventListener("click", (event) =>
       dmarc_policy: $("sd-dmarc").value,
     },
     event.currentTarget,
-    "Authentication settings saved."
+    "Domain settings saved."
   )
 );
 $("sd-imap-save").addEventListener("click", (event) =>
@@ -1765,7 +1948,7 @@ $("sd-imap-save").addEventListener("click", (event) =>
       imap_enabled: $("sd-imap-enabled").checked,
     },
     event.currentTarget,
-    "IMAP settings saved."
+    "Reply settings saved."
   )
 );
 $("sd-save-limits").addEventListener("click", (event) => {
@@ -1793,7 +1976,7 @@ $("sd-dns-check").addEventListener("click", async (event) => {
   const sender = state.detailSender;
   if (!sender) return;
   const container = $("sd-dns-result");
-  container.innerHTML = '<p class="muted small">Checking DNS…</p>';
+  container.innerHTML = '<p class="muted small">Checking your domain…</p>';
   await withBusy(event.currentTarget, "Checking…", async () => {
     try {
       const data = await api(`/api/senders/${encodeURIComponent(sender.id)}/deliverability`);
@@ -1807,7 +1990,7 @@ $("sd-imap-test").addEventListener("click", async (event) => {
   const sender = state.detailSender;
   if (!sender) return;
   const box = $("sd-imap-result");
-  box.textContent = "Testing IMAP…";
+  box.textContent = "Checking reply tracking…";
   box.className = "notice info";
   box.classList.remove("hidden");
   await withBusy(event.currentTarget, "Testing…", async () => {
@@ -1823,7 +2006,7 @@ $("sd-imap-test").addEventListener("click", async (event) => {
 
 function openSenderModal(sender = null) {
   state.editing.sender = sender;
-  $("sender-modal-title").textContent = sender ? "Edit sender" : "New sender";
+  $("sender-modal-title").textContent = sender ? "Edit email account" : "Add email account";
   // Providers that are no longer offered (Outlook/M365 needs OAuth) stay visible
   // for saved senders so editing one cannot silently rewrite its provider.
   const providerSelect = $("sender-provider");
@@ -1849,7 +2032,8 @@ function openSenderModal(sender = null) {
   $("sender-password").value = "";
   $("sender-password").placeholder = sender
     ? "Leave blank to keep the saved password"
-    : "SMTP or app password from your host";
+    : "Password supplied by your email provider";
+  $("sender-connection-details").open = activeSenderProvider === "smtp";
   applySenderProviderHints(activeSenderProvider);
   $("sender-password-req").classList.toggle("hidden", Boolean(sender));
   $("sender-brand").value = sender?.brand || "";
@@ -1906,6 +2090,7 @@ function applySenderProviderHints(provider) {
 $("sender-provider").addEventListener("change", (event) => {
   applySenderProviderDefaults(event.target.value);
   applySenderProviderHints(event.target.value);
+  $("sender-connection-details").open = event.target.value === "smtp";
 });
 
 $("sender-list").addEventListener("click", async (event) => {
@@ -1928,7 +2113,7 @@ $("sender-list").addEventListener("click", async (event) => {
     if (!confirmed) return;
     try {
       await api(`/api/senders/${encodeURIComponent(sender.id)}`, { method: "DELETE" });
-      notify("Sender deleted.");
+      notify("Email account removed.");
       await refreshAll();
     } catch (error) {
       notify(error.message, "error");
@@ -1948,7 +2133,7 @@ $("sender-form").addEventListener("submit", async (event) => {
     host: $("sender-host").value.trim(),
     port: Number($("sender-port").value) || 465,
     security: $("sender-security").value,
-    username: $("sender-username").value.trim(),
+    username: $("sender-username").value.trim() || $("sender-email").value.trim(),
     brand: $("sender-brand").value.trim(),
     dkim_selector: $("sender-dkim").value.trim(),
     spf_include: $("sender-spf").value.trim(),
@@ -1965,7 +2150,7 @@ $("sender-form").addEventListener("submit", async (event) => {
   };
   if (password) payload.password = password;
   if (!sender && !password) {
-    setFormError("sender-form-error", "An app password is required for a new sender.");
+    setFormError("sender-form-error", "Enter the password required by your email provider.");
     return;
   }
   await withBusy($("save-sender-button"), "Saving…", async () => {
@@ -1975,7 +2160,7 @@ $("sender-form").addEventListener("submit", async (event) => {
         body: JSON.stringify(payload),
       });
       closeModal("sender-modal");
-      notify(sender ? "Sender updated." : "Sender created.");
+      notify(sender ? "Email account updated." : "Email account added.");
       await refreshAll();
     } catch (error) {
       setFormError("sender-form-error", error.message);
@@ -2182,7 +2367,7 @@ function renderCampaignDetail(report) {
     ["Replied", counts.replied],
     ["Awaiting", counts.pending_followup ?? counts.awaiting_followup],
     ["Bounced", counts.bounced],
-    ["Queued", Number(counts.queued || 0) + Number(counts.scheduled || 0)],
+    ["In progress", Number(counts.queued || 0) + Number(counts.scheduled || 0)],
     ["Deduplicated", counts.deduped],
   ];
   $("campaign-detail-counts").innerHTML = chips
@@ -2206,7 +2391,7 @@ function renderCampaignDetail(report) {
     ${reportTile("Bounced", counts.bounced ?? 0)}
     ${reportTile("Deduplicated", counts.deduped ?? 0)}
     ${reportTile("Total recipients", counts.total ?? 0)}
-    ${reportTile("Queued", Number(counts.queued || 0) + Number(counts.scheduled || 0))}
+    ${reportTile("In progress", Number(counts.queued || 0) + Number(counts.scheduled || 0))}
     ${reportTile("Inboxed", counts.inboxed ?? 0)}
     ${reportTile("Bounce rate", `${delivery.bounce_rate ?? 0}%`)}`;
 
@@ -2224,7 +2409,7 @@ function renderCampaignDetail(report) {
     toggle.textContent = "Pause";
     toggle.dataset.mode = "pause";
   } else if (campaign.status === "completed") {
-    toggle.textContent = "Requeue";
+    toggle.textContent = "Try again";
     toggle.dataset.mode = "requeue";
   } else {
     toggle.textContent = "Start";
@@ -2277,7 +2462,7 @@ async function toggleCampaignFromDetail(button) {
         await api(`/api/campaigns/${encodeURIComponent(campaign.id)}/requeue`, {
           method: "POST",
         });
-        notify("Campaign requeued.");
+        notify("Campaign is ready to try again.");
       }
       await refreshAll();
       await openCampaignDetail(campaign.id);
@@ -2370,8 +2555,16 @@ $("save-followups-button").addEventListener("click", async (event) => {
 function dnsCheckRow(label, check) {
   if (!check) return "";
   const status = check.status || "unknown";
+  const statusLabel = {
+    pass: "Ready",
+    missing: "Needs setup",
+    error: "Could not check",
+    unknown: "Not checked",
+  }[status] || status;
   return `<div class="dns-row ${esc(status)}">
-    <div class="dns-head"><strong>${esc(label)}</strong>${statusChip(status)}</div>
+    <div class="dns-head"><strong>${esc(label)}</strong><span class="status-chip ${esc(status)}">${esc(
+      statusLabel
+    )}</span></div>
     <span class="muted small">${esc(check.detail || "")}</span>
     ${check.record ? `<code>${esc(check.record)}</code>` : ""}
   </div>`;
@@ -2379,10 +2572,15 @@ function dnsCheckRow(label, check) {
 
 function dnsHtml(data) {
   const setup = data.setup || {};
+  const recordLabels = {
+    spf: "Approved email services (SPF)",
+    dkim: "Message signature (DKIM)",
+    dmarc: "Spoofing protection (DMARC)",
+  };
   const setupRows = Object.entries(setup)
     .map(
       ([key, record]) => `<div class="dns-row">
-        <div class="dns-head"><strong>${esc(key.toUpperCase())} record to publish</strong><span class="muted small">${esc(
+        <div class="dns-head"><strong>${esc(recordLabels[key.toLowerCase()] || key.toUpperCase())} record to add</strong><span class="muted small">${esc(
           record.type || "TXT"
         )}</span></div>
         <code>${esc(record.host || "")}</code>
@@ -2394,17 +2592,17 @@ function dnsHtml(data) {
   const tips = (data.tips || []).map((tip) => `<li>${esc(tip)}</li>`).join("");
   return `
     <div class="dns-grid">
-      ${dnsCheckRow("SPF", data.spf)}
-      ${dnsCheckRow("DKIM", data.dkim)}
-      ${dnsCheckRow("DMARC", data.dmarc)}
+      ${dnsCheckRow("Approved email services (SPF)", data.spf)}
+      ${dnsCheckRow("Message signature (DKIM)", data.dkim)}
+      ${dnsCheckRow("Spoofing protection (DMARC)", data.dmarc)}
     </div>
     <div class="report-section"><h4>Recommended records</h4><div class="dns-grid">${setupRows}</div></div>
     <div class="report-section"><h4>Notes</h4><ul class="dns-tips">${tips}</ul></div>`;
 }
 
 function renderDns(data) {
-  $("dns-subtitle").textContent = `${data.domain || "Domain"} · ${
-    data.authenticated ? "authenticated" : "needs attention"
+  $("dns-subtitle").textContent = `${data.domain || "Your domain"} · ${
+    data.authenticated ? "Ready to send" : "Needs setup"
   }`;
   $("dns-body").innerHTML = dnsHtml(data);
 }
@@ -2416,7 +2614,7 @@ async function openDns(senderId, initialData = null) {
     renderDns(initialData);
     return;
   }
-  $("dns-body").innerHTML = `<p class="muted">Checking DNS…</p>`;
+  $("dns-body").innerHTML = `<p class="muted">Checking your domain…</p>`;
   try {
     const data = await api(`/api/senders/${encodeURIComponent(senderId)}/deliverability`);
     renderDns(data);
@@ -2441,24 +2639,38 @@ $("dns-refresh-button").addEventListener("click", async (event) => {
 
 function openTestModal(sender) {
   state.testSenderId = sender.id;
-  $("test-modal-title").textContent = `Test ${sender.email}`;
-  $("test-subtitle").textContent = `${sender.host}:${sender.port} · leave the recipient blank to test only the login.`;
+  $("test-modal-title").textContent = `Check ${sender.email}`;
+  $("test-subtitle").textContent =
+    "Add an address to send a sample email. Leave it blank to check that this account can connect.";
   $("test-recipient").value = "";
   $("test-result").classList.add("hidden");
+  updateTestActionLabel();
   openModal("test-modal");
 }
+
+function updateTestActionLabel() {
+  $("run-test-button").textContent = $("test-recipient").value.trim()
+    ? "Send sample email"
+    : "Check account";
+}
+
+$("test-recipient").addEventListener("input", updateTestActionLabel);
 
 $("test-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const resultBox = $("test-result");
   const recipient = $("test-recipient").value.trim();
-  await withBusy($("run-test-button"), "Testing…", async () => {
+  await withBusy(
+    $("run-test-button"),
+    recipient ? "Sending sample…" : "Checking account…",
+    async () => {
     try {
       const result = await api(`/api/senders/${encodeURIComponent(state.testSenderId)}/test`, {
         method: "POST",
         body: JSON.stringify({ recipient }),
       });
-      resultBox.textContent = result.message || (result.ok ? "Test passed." : "Test failed.");
+      resultBox.textContent =
+        result.message || (result.ok ? "Email account is ready." : "We couldn't check this account.");
       resultBox.className = `notice ${result.ok ? "info" : "error"}`;
       resultBox.classList.remove("hidden");
     } catch (error) {
@@ -2527,7 +2739,8 @@ $("run-queue-button").addEventListener("click", async (event) => {
   await withBusy(event.currentTarget, "Running…", async () => {
     try {
       const result = await api("/api/queue/tick", { method: "POST" });
-      notify(`Queue processed ${Number(result.processed || 0)} message(s).`);
+      const processed = Number(result.processed || 0);
+      notify(`${processed} pending email${processed === 1 ? "" : "s"} processed.`);
       await refreshAll();
     } catch (error) {
       notify(error.message, "error");
@@ -2584,7 +2797,9 @@ if (catchupToggle) {
         })
       );
       notify(
-        enabled ? "Wake-up catch-up enabled." : "Wake-up catch-up disabled."
+        enabled
+          ? "Automatic checks for missed emails enabled."
+          : "Automatic checks for missed emails disabled."
       );
     } catch (error) {
       catchupToggle.checked = !enabled;
@@ -2596,15 +2811,15 @@ if (catchupToggle) {
 }
 
 async function runCatchup(button) {
-  await withBusy(button, "Waking…", async () => {
+  await withBusy(button, "Checking…", async () => {
     const result = await api("/api/queue/wake", { method: "POST" });
     renderCatchupStatus(result);
     notify(
       !result.serverless_catchup_enabled
-        ? "Wake-up catch-up is disabled in Settings."
+        ? "Automatic checks are turned off in Settings."
         : result.dispatch
-          ? "Catch-up ran. Overdue emails were processed."
-          : "A catch-up already ran in the last minute."
+          ? "Checked for missed emails and processed them."
+          : "A check already ran in the last minute."
     );
     await refreshAll();
   });
@@ -2775,8 +2990,29 @@ if (swNext) {
   swNext.addEventListener("click", () => {
     if (senderWizardStep === 1) {
       if (!$("sender-email").value.trim()) {
-        notify("From email is required.", "error");
+        $("sender-email").focus();
+        notify("Enter the email address this account will send from.", "error");
         return;
+      }
+      if (!state.editing.sender && !$("sender-password").value.trim()) {
+        $("sender-password").focus();
+        notify("Enter the password required by your email provider.", "error");
+        return;
+      }
+      if ($("sender-provider").value === "smtp") {
+        const host = $("sender-host").value.trim();
+        if (!host) {
+          $("sender-connection-details").open = true;
+          $("sender-host").focus();
+          notify("Add your provider's outgoing mail server to continue.", "error");
+          return;
+        }
+        if (host.includes("@")) {
+          $("sender-connection-details").open = true;
+          $("sender-host").focus();
+          notify("This needs a server name, not an email address.", "error");
+          return;
+        }
       }
     }
     if (senderWizardStep < 3) showSenderWizardStep(senderWizardStep + 1);
@@ -2803,14 +3039,14 @@ if (senderTestDnsBtn) {
     const box = $("sender-dns-inline-result");
     if (!sender) {
       if (box) {
-        box.textContent = "Save the sender first, then test DNS.";
+        box.textContent = "Save this email account first, then check its domain setup.";
         box.className = "notice error";
         box.classList.remove("hidden");
       }
       return;
     }
     if (box) {
-      box.textContent = "Checking DNS…";
+      box.textContent = "Checking your domain…";
       box.className = "notice info";
       box.classList.remove("hidden");
     }
@@ -2818,7 +3054,7 @@ if (senderTestDnsBtn) {
       const data = await api(`/api/senders/${encodeURIComponent(sender.id)}/deliverability`);
       const auth = data.authenticated ? "PASS" : "FAIL";
       if (box) {
-        box.textContent = `DNS ${auth} — ${data.domain || ""}`;
+        box.textContent = `Domain check ${auth === "PASS" ? "passed" : "needs attention"} — ${data.domain || ""}`;
         box.className = `notice ${data.authenticated ? "info" : "error"}`;
       }
     } catch (error) {
@@ -2838,14 +3074,14 @@ if (senderTestImapBtn) {
     const box = $("sender-imap-inline-result");
     if (!sender) {
       if (box) {
-        box.textContent = "Save the sender first, then test IMAP.";
+        box.textContent = "Save this email account first, then check reply tracking.";
         box.className = "notice error";
         box.classList.remove("hidden");
       }
       return;
     }
     if (box) {
-      box.textContent = "Testing IMAP…";
+      box.textContent = "Checking reply tracking…";
       box.className = "notice info";
       box.classList.remove("hidden");
     }
@@ -2855,19 +3091,19 @@ if (senderTestImapBtn) {
       });
       if (!box) return;
       if (data.ok) {
-        box.textContent = `IMAP OK — ${Number(data.message_count || 0)} messages in inbox`;
+        box.textContent = `Reply tracking is connected — ${Number(data.message_count || 0)} messages found in the inbox.`;
         box.className = "notice info";
       } else {
         const hint =
           sender.provider === "zoho" && data.error_kind === "auth"
             ? ` ${ZOHO_IMAP_HINT}`
             : "";
-        box.textContent = `${data.error || "IMAP test failed."}${hint}`;
+        renderImapFailure(box, data.error, hint);
         box.className = "notice error";
       }
     } catch (error) {
       if (box) {
-        box.textContent = resolveErrorText(error);
+        renderImapFailure(box, resolveErrorText(error), imapPlanHint(sender));
         box.className = "notice error";
       }
     }

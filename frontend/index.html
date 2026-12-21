@@ -3,17 +3,17 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Email Automation</title>
+  <title>Abdion | Email workspace</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
   <link rel="icon" type="image/svg+xml" href="/frontend/favicon.svg">
-  <link rel="stylesheet" href="/frontend/styles.css?v=20261216-mega-hci-overhaul">
+  <link rel="stylesheet" href="/frontend/styles.css?v=20261221-calm">
 </head>
 <body>
   <div class="page">
     <header class="topbar">
-      <a class="brand" href="/" aria-label="Email Automation home">
+      <a class="brand" href="/" aria-label="Abdion home">
         <span class="brand-mark">
           <svg class="brand-logo" viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <rect x="2.75" y="4.75" width="18.5" height="14.5" rx="2.5" stroke="currentColor" stroke-width="1.7"/>
@@ -21,36 +21,40 @@
           </svg>
         </span>
         <span class="brand-text">
-          <strong>Email Automation</strong>
-          <small>Outreach control room</small>
+          <strong>Abdion</strong>
+          <small>Email workspace</small>
         </span>
       </a>
       <nav class="topnav" aria-label="Workspace pages">
         <a href="/campaigns?page=dashboard">Dashboard</a>
         <a href="/campaigns?page=campaigns">Campaigns</a>
-        <a href="/campaigns?page=senders">Senders</a>
+        <a href="/campaigns?page=contacts">Contacts</a>
+        <a href="/campaigns?page=senders">Email accounts</a>
         <a href="/campaigns?page=templates">Templates</a>
         <a href="/campaigns?page=settings">Settings</a>
+        <a href="/campaigns?page=whats-new">What's new</a>
       </nav>
       <div class="topbar-actions">
-        <div class="smtp-switch" title="Select SMTP provider">
-          <label class="sr-only" for="global-smtp-provider">SMTP provider</label>
-          <select id="global-smtp-provider" class="select-compact">
-            <option value="">Default (.env)</option>
-            <option value="zoho">Zoho</option>
-            <option value="gmail">Gmail</option>
-            <option value="custom">Custom</option>
-          </select>
-          <button type="button" id="smtp-toggle-button" class="btn btn-ghost btn-sm smtp-toggle" title="Switch SMTP provider">
-            <span id="smtp-toggle-label">Zoho</span>
-            <span class="smtp-toggle-icon" aria-hidden="true">⇄</span>
-          </button>
-        </div>
-        <button type="button" id="topbar-deliverability-button" class="btn btn-ghost btn-sm smtp-toggle" title="Check SPF, DKIM, and DMARC for the sending domain" aria-label="Check DNS authentication">DNS</button>
-        <span class="status" title="Connection status">
-          <span id="status-dot" class="status-dot"></span>
-          <span id="status-text">Connecting…</span>
-        </span>
+        <details class="mail-settings">
+          <summary>Email settings</summary>
+          <div class="mail-settings-panel">
+            <div class="mail-provider-select">
+              <label class="sr-only" for="global-smtp-provider">Email provider</label>
+              <select id="global-smtp-provider" class="select-compact">
+                <option value="">Default settings</option>
+                <option value="zoho">Zoho</option>
+                <option value="gmail">Gmail</option>
+                <option value="custom">Other provider</option>
+              </select>
+            </div>
+            <p class="muted small" id="default-provider-note">Choose your email provider. Use the default if you're not sure.</p>
+            <button type="button" id="topbar-deliverability-button" class="btn btn-ghost btn-sm" title="Check whether your domain is ready to send email" aria-label="Check email domain setup">Check domain setup</button>
+            <span class="status" title="Connection status">
+              <span id="status-dot" class="status-dot"></span>
+              <span id="status-text">Connecting…</span>
+            </span>
+          </div>
+        </details>
         <span class="account" id="account-block">
           <span class="avatar" id="account-avatar">A</span>
           <span id="account-email" class="account-email"></span>
@@ -61,13 +65,9 @@
 
     <section class="page-head">
       <div>
-        <p class="eyebrow">Workspace</p>
-        <h1>Write, review, send.</h1>
-        <p class="sub">Pick a contact, tailor the message, and only send when it looks right.</p>
-      </div>
-      <div class="page-head-note">
-        <span class="dot"></span>
-        <span>Spam score checked before every send</span>
+        <p class="eyebrow">New message</p>
+        <h1>Create an email</h1>
+        <p class="sub">Choose a contact, draft your message, then review it before sending.</p>
       </div>
     </section>
 
@@ -104,12 +104,9 @@
         <div id="pitch-section" class="tab-panel">
           <form id="pitch-form" class="form">
             <div id="contact-detail-notice" class="notice hidden" role="status" aria-live="polite"></div>
-            <p class="pitch-step muted small">Step 1 — Who and what. Step 2 — Generate the preview. Sending options and reference files are optional.</p>
-
             <section id="pitch-panel-recipient" class="form-section pitch-panel">
               <div class="section-title">
-                <h3>Recipient &amp; offer</h3>
-                <p>Fields marked <span class="req">*</span> are required.</p>
+                <h3>Recipient and offer</h3>
               </div>
 
               <div class="grid grid-2">
@@ -118,9 +115,6 @@
                 </label>
                 <label>Email <span class="req">*</span>
                   <input id="pitch-email" type="email" placeholder="sara@company.com" maxlength="320" required>
-                </label>
-                <label>Phone
-                  <input id="pitch-phone" type="tel" placeholder="+92 300 0000000" maxlength="50">
                 </label>
                 <label>Role <span class="req">*</span>
                   <input id="pitch-role" placeholder="e.g. Marketing Manager" maxlength="100" required>
@@ -140,47 +134,59 @@
                 </label>
               </div>
 
-              <label>Personalization notes
-                <textarea id="pitch-details" rows="3" maxlength="1000" placeholder="Pain points, recent news, or anything the email should reference…"></textarea>
-              </label>
             </section>
+
+            <details class="form-section pitch-panel optional-fields">
+              <summary class="section-title">
+                <h3>More context <span class="optional">(optional)</span></h3>
+                <p>Phone number and notes to personalize the email.</p>
+              </summary>
+              <div class="details-body">
+                <label>Phone
+                  <input id="pitch-phone" type="tel" placeholder="+92 300 0000000" maxlength="50">
+                </label>
+                <label>Personalization notes
+                  <textarea id="pitch-details" rows="3" maxlength="1000" placeholder="What should the email mention?"></textarea>
+                </label>
+              </div>
+            </details>
 
             <details id="pitch-panel-sending" class="form-section pitch-panel">
               <summary class="section-title">
-                <h3>Sending account <span class="optional">(optional)</span></h3>
-                <p>Choose which mailbox to send from. Defaults to .env.</p>
+                <h3>Email account <span class="optional">(optional)</span></h3>
+                <p>Use a different mailbox for this message. Leave blank to use your default.</p>
               </summary>
               <div class="details-body">
               <div class="grid grid-2">
-                <label>SMTP provider
+                <label>Email provider
                   <select id="pitch-smtp-provider">
-                    <option value="">Use default (.env)</option>
+                    <option value="">Use default settings</option>
                     <option value="zoho">Zoho</option>
                     <option value="gmail">Gmail</option>
-                    <option value="custom">Custom</option>
+                    <option value="custom">Other provider</option>
                   </select>
                 </label>
-                <label>Sender email / SMTP user
+                <label>Email address
                   <input id="pitch-smtp-user" placeholder="sales@getabdion.com" maxlength="320">
                 </label>
-                <label>App password / SMTP password
-                  <input id="pitch-smtp-password" type="password" placeholder="Leave empty to use default" maxlength="200">
+                <label>Email account password
+                  <input id="pitch-smtp-password" type="password" placeholder="Leave empty to use saved settings" maxlength="200">
                 </label>
                 <label>From name
                   <input id="pitch-sender-name" placeholder="Leave empty to use company/default" maxlength="100">
                 </label>
               </div>
               <div class="smtp-health">
-                <p class="muted small">Defaults come from your .env. Use app passwords if 2FA is enabled.</p>
-                <button type="button" id="check-deliverability-btn" class="btn btn-ghost btn-sm">Check DNS authentication</button>
+                <p class="muted small">Leave these blank to use your default email settings. Some providers require an app password.</p>
+                <button type="button" id="check-deliverability-btn" class="btn btn-ghost btn-sm">Check domain setup</button>
               </div>
               </div>
             </details>
 
             <details id="pitch-panel-documents" class="form-section pitch-panel">
               <summary class="section-title">
-                <h3>Reference documents <span class="optional">(optional)</span></h3>
-                <p>Upload a CV, bio, or company brief so the AI can ground the pitch.</p>
+                <h3>Reference files <span class="optional">(optional)</span></h3>
+                <p>Add a CV, bio, or company brief to help personalize the draft.</p>
               </summary>
               <div class="details-body">
               <div class="docs-grid">
@@ -216,11 +222,14 @@
             </details>
 
             <div class="form-footer">
-              <div class="secondary-actions">
-                <button type="button" id="pitch-verify-button" class="btn btn-ghost">Check address</button>
-                <button type="button" id="pitch-save-button" class="btn btn-ghost">Save contact</button>
-                <button type="button" id="remove-contact-button" class="btn btn-danger-ghost" disabled>Delete</button>
-              </div>
+              <details class="contact-actions">
+                <summary>Contact options</summary>
+                <div class="secondary-actions">
+                  <button type="button" id="pitch-verify-button" class="btn btn-ghost">Check address</button>
+                  <button type="button" id="pitch-save-button" class="btn btn-ghost">Save contact</button>
+                  <button type="button" id="remove-contact-button" class="btn btn-danger-ghost" disabled>Delete</button>
+                </div>
+              </details>
               <button type="submit" id="pitch-generate-button" class="btn btn-primary">Generate preview <span aria-hidden="true">→</span></button>
             </div>
           </form>
@@ -365,8 +374,8 @@
     <div class="modal-card">
       <div class="modal-header">
         <div>
-          <h3 id="deliverability-modal-title">DNS authentication</h3>
-          <p class="muted small" id="deliverability-subtitle">SPF, DKIM, and DMARC for the active sending domain.</p>
+          <h3 id="deliverability-modal-title">Email domain setup</h3>
+          <p class="muted small" id="deliverability-subtitle">Check whether your email domain is set up to send reliably.</p>
         </div>
         <button type="button" id="close-deliverability-modal-btn" class="close-btn" aria-label="Close">&times;</button>
       </div>
@@ -375,7 +384,7 @@
           <p class="muted small">Loading DNS records…</p>
         </div>
         <ul id="deliverability-tips" class="deliverability-tips"></ul>
-        <p class="muted small">DNS changes can take up to 48 hours to propagate. Mailbox providers also weigh engagement and content, not authentication alone.</p>
+        <p class="muted small">Domain changes can take up to 48 hours to take effect. Email providers also consider engagement and message content.</p>
       </div>
       <div class="modal-footer">
         <button type="button" id="refresh-deliverability-btn" class="btn btn-ghost">Re-check</button>
@@ -398,6 +407,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/frontend/app.js?v=20261216-mega-hci-overhaul"></script>
+  <script src="/frontend/app.js?v=20261221-calm"></script>
 </body>
 </html>

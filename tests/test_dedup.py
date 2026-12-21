@@ -6,9 +6,15 @@ the same claim/send path production uses. The ledger lives in
 ``state["pitched_emails"]`` because ``DATABASE_URL`` is monkeypatched off.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import os
+import threading
+import uuid
 
-from backend import database, outreach, pitch_ledger, reply_tracker
+import pytest
+
+from backend import config, database, outreach, pitch_ledger, reply_tracker
 
 NOW = datetime(2026, 1, 5, 12, 0, tzinfo=timezone.utc)
 
@@ -370,3 +376,154 @@ def test_same_campaign_duplicate_is_unaffected(monkeypatch):
     assert pitch_ledger.find_pitch("LEAD@example.com", state=state) == (
         ledger["lead@example.com"]
     )
+
+
+def test_different_senders_cannot_race_for_same_address_in_file_backend(
+    monkeypatch, tmp_path
+):
+    state = _overlap_state()
+    state["senders"].append(
+        {
+            "id": "snd_2",
+            "email": "sender2@example.com",
+            "name": "Sender two",
+            "provider": "smtp",
+            "host": "smtp2.example.com",
+            "password": "app-password",
+            "hourly_limit": 0,
+            "daily_limit": 0,
+        }
+    )
+    state["campaigns"][1]["sender_id"] = "snd_2"
+    state["recipients"][1]["sender_id"] = "snd_2"
+    monkeypatch.setattr(database, "is_configured", lambda: False)
+    monkeypatch.setattr(
+        outreach.config, "OUTREACH_FILE", tmp_path / "outreach.json"
+    )
+    monkeypatch.setattr(outreach, "_now", lambda: NOW)
+    outreach._write_state(state)
+    barrier = threading.Barrier(2)
+
+    def claim():
+        barrier.wait()
+        return outreach.claim_due()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: claim(), range(2)))
+
+    assert sum(len(claims) for claims in results) == 1
+    persisted = outreach.load_state()
+    assert persisted["recipients"][0]["status"] == "sending"
+    assert persisted["recipients"][1]["status"] == "deduped"
+    assert list(persisted["pitched_emails"]) == ["lead@example.com"]
+
+
+def test_failed_reservation_can_be_released_but_sent_address_stays_owned(monkeypatch):
+    state = _state([], [])
+    monkeypatch.setattr(database, "is_configured", lambda: False)
+    won, _ = pitch_ledger.reserve_pitch(
+        "lead@example.com", "cmp_a", "Campaign A", "rcp_a", state=state
+    )
+    assert won is True
+
+    pitch_ledger.release_pitch("lead@example.com", "cmp_a", state=state)
+    assert pitch_ledger.find_pitch("lead@example.com", state=state) is None
+
+    pitch_ledger.reserve_pitch(
+        "lead@example.com", "cmp_a", "Campaign A", "rcp_a", state=state
+    )
+    pitch_ledger.record_pitch(
+        "lead@example.com",
+        "cmp_a",
+        "Campaign A",
+        "rcp_a",
+        _at(),
+        state=state,
+    )
+    pitch_ledger.release_pitch("lead@example.com", "cmp_a", state=state)
+    assert pitch_ledger.find_pitch("lead@example.com", state=state)["campaign_id"] == "cmp_a"
+
+
+def test_removing_unused_sender_keeps_global_address_ownership(monkeypatch):
+    state = _state([], [])
+    monkeypatch.setattr(database, "is_configured", lambda: False)
+    pitch_ledger.reserve_pitch(
+        "lead@example.com", "cmp_old", "Old campaign", "rcp_old", state=state
+    )
+    monkeypatch.setattr(outreach, "_mutate", lambda mutator: mutator(state))
+
+    outreach.delete_sender("snd_1")
+
+    assert state["senders"] == []
+    assert pitch_ledger.find_pitch("lead@example.com", state=state)["campaign_id"] == "cmp_old"
+
+
+def _postgres_test_url() -> str:
+    return (os.getenv("TEST_DATABASE_URL") or config.DATABASE_URL or "").strip()
+
+
+def _postgres_reachable(dsn: str) -> bool:
+    if not dsn:
+        return False
+    try:
+        import psycopg
+
+        with psycopg.connect(dsn, connect_timeout=3) as conn:
+            conn.execute("SELECT 1")
+        return True
+    except Exception:
+        return False
+
+
+@pytest.mark.integration
+def test_cross_sender_exclusion_race_live_postgres(monkeypatch):
+    """Two senders racing to claim the same address against live PostgreSQL.
+
+    Verifies the atomic ``INSERT ... ON CONFLICT DO NOTHING`` gate in
+    ``database.ledger_claim`` allows strictly one reservation to succeed.
+    Skips cleanly when no live PostgreSQL server is reachable.
+    """
+    dsn = _postgres_test_url()
+    if not _postgres_reachable(dsn):
+        pytest.skip("No live PostgreSQL server reachable for concurrency integration test.")
+
+    monkeypatch.setattr(config, "DATABASE_URL", dsn)
+    database.close_pool()
+    target_email = f"race-{uuid.uuid4().hex}@example.com"
+    barrier = threading.Barrier(2)
+
+    def race_claim(idx: int):
+        sender_tag = f"snd_{idx}"
+        campaign_id = f"cmp_{sender_tag}_{uuid.uuid4().hex[:6]}"
+        recipient_id = f"rcp_{sender_tag}_{uuid.uuid4().hex[:6]}"
+        barrier.wait()
+        won, existing = pitch_ledger.reserve_pitch(
+            target_email,
+            campaign_id,
+            f"Campaign {sender_tag}",
+            recipient_id,
+            message_id=f"<{uuid.uuid4().hex}@example.com>",
+        )
+        return sender_tag, campaign_id, won, existing
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(race_claim, (1, 2)))
+
+        winners = [item for item in outcomes if item[2] is True]
+        losers = [item for item in outcomes if item[2] is False]
+        assert len(winners) == 1
+        assert len(losers) == 1
+        winner_campaign = winners[0][1]
+        assert losers[0][3] is not None
+        assert losers[0][3]["campaign_id"] == winner_campaign
+
+        persisted = database.ledger_get(target_email)
+        assert persisted is not None
+        assert persisted["campaign_id"] == winner_campaign
+    finally:
+        try:
+            with database._connect() as conn:
+                conn.execute("DELETE FROM pitched_emails WHERE email = %s", (target_email,))
+        finally:
+            database.close_pool()

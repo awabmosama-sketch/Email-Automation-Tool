@@ -3,18 +3,18 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Campaign console | Email Automation</title>
+  <title>Campaign console | Abdion</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
   <link rel="icon" type="image/svg+xml" href="/frontend/favicon.svg">
-  <link rel="stylesheet" href="/frontend/styles.css?v=20261216-mega-hci-overhaul">
-  <link rel="stylesheet" href="/frontend/campaigns.css?v=20261216-mega-hci-overhaul">
+  <link rel="stylesheet" href="/frontend/styles.css?v=20261221-calm">
+  <link rel="stylesheet" href="/frontend/campaigns.css?v=20261221-calm">
 </head>
 <body>
   <div class="page console-page">
     <header class="topbar">
-      <a class="brand" href="/" aria-label="Email Automation home">
+      <a class="brand" href="/" aria-label="Abdion home">
         <span class="brand-mark">
           <svg class="brand-logo" viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <rect x="2.75" y="4.75" width="18.5" height="14.5" rx="2.5" stroke="currentColor" stroke-width="1.7"/>
@@ -22,18 +22,23 @@
           </svg>
         </span>
         <span class="brand-text">
-          <strong>Email Automation</strong>
+          <strong>Abdion</strong>
           <small>Campaign console</small>
         </span>
       </a>
       <div class="topbar-actions">
         <a class="btn btn-ghost btn-sm" href="/">Composer</a>
         <button type="button" class="btn btn-ghost btn-sm" data-page="contacts">Contacts</button>
-        <button type="button" id="readiness-badge" class="readiness-badge" title="Launch readiness" aria-label="Launch readiness">Checking readiness…</button>
-        <span class="status" title="Queue worker status">
-          <span id="worker-dot" class="status-dot"></span>
-          <span id="worker-text">Worker idle</span>
-        </span>
+        <details class="mail-settings">
+          <summary>System status</summary>
+          <div class="mail-settings-panel">
+            <button type="button" id="readiness-badge" class="readiness-badge" title="Launch readiness" aria-label="Launch readiness">Checking readiness…</button>
+            <span class="status" title="Email sending status">
+              <span id="worker-dot" class="status-dot"></span>
+              <span id="worker-text">Sending idle</span>
+            </span>
+          </div>
+        </details>
         <span class="account" id="account-block">
           <span class="avatar" id="account-avatar">A</span>
           <span id="account-email" class="account-email"></span>
@@ -44,13 +49,9 @@
 
     <section class="page-head">
       <div>
-        <p class="eyebrow">Isolated campaigns</p>
-        <h1>Sheets in. Replies out.</h1>
-        <p class="sub">Each campaign keeps its own sheet, template, sender, rate limits, and schedule.</p>
-      </div>
-      <div class="page-head-note">
-        <span class="dot"></span>
-        <span>Randomised delays, hourly + daily caps, durable queue</span>
+        <p class="eyebrow">Workspace</p>
+        <h1>Campaigns</h1>
+        <p class="sub">Create and monitor your email campaigns.</p>
       </div>
     </section>
 
@@ -58,9 +59,11 @@
     <nav class="console-tabs" role="tablist" aria-label="Console pages">
       <button type="button" class="tab active" data-page="dashboard" role="tab" aria-selected="true">Dashboard</button>
       <button type="button" class="tab" data-page="campaigns" role="tab" aria-selected="false">Campaigns</button>
-      <button type="button" class="tab" data-page="senders" role="tab" aria-selected="false">Senders</button>
+      <button type="button" class="tab" data-page="contacts" role="tab" aria-selected="false">Contacts</button>
+      <button type="button" class="tab" data-page="senders" role="tab" aria-selected="false">Email accounts</button>
       <button type="button" class="tab" data-page="templates" role="tab" aria-selected="false">Templates</button>
       <button type="button" class="tab" data-page="settings" role="tab" aria-selected="false">Settings</button>
+      <button type="button" class="tab" data-page="whats-new" role="tab" aria-selected="false">What's new</button>
     </nav>
 
     <div id="console-notice" class="notice hidden" role="status" aria-live="polite"></div>
@@ -80,37 +83,37 @@
             <span class="stat-foot" id="stat-reply-rate">0% reply rate</span>
           </article>
           <article class="stat-card">
-            <span class="stat-label">Total queued</span>
+            <span class="stat-label">Waiting to send</span>
             <strong id="stat-queued">0</strong>
             <span class="stat-foot" id="stat-running">0 running campaigns</span>
           </article>
           <article class="stat-card">
-            <span class="stat-label">System health</span>
+            <span class="stat-label">Email service</span>
             <strong id="stat-health">Checking…</strong>
-            <span class="stat-foot">Worker, IMAP, catch-up</span>
+            <span class="stat-foot">Sending, replies, background checks</span>
           </article>
         </section>
 
         <div class="dashboard-grid">
-          <section class="card health-card" aria-label="System health">
+          <section class="card health-card" aria-label="Email service status">
             <div class="health-head">
               <div>
-                <h2>System health</h2>
-                <p class="muted small">Live status of the three parts that move mail.</p>
+                <h2>Email status</h2>
+                <p class="muted small">A quick check of sending and reply tracking.</p>
               </div>
               <button type="button" id="refresh-button" class="btn btn-ghost btn-sm">Refresh</button>
             </div>
             <ul class="health-list">
               <li>
-                <div><strong>Worker</strong><span class="muted small">Queue processing loop</span></div>
+                <div><strong>Email sending</strong><span class="muted small">Processes emails waiting to send</span></div>
                 <span id="health-worker" class="health-chip unknown">Checking…</span>
               </li>
               <li>
-                <div><strong>IMAP</strong><span class="muted small">Reply and bounce tracking</span></div>
+                <div><strong>Reply tracking</strong><span class="muted small">Checks the inbox for replies. Reply tracking tab in an email account.</span></div>
                 <span id="health-imap" class="health-chip unknown">Checking…</span>
               </li>
               <li>
-                <div><strong>Vercel catch-up</strong><span class="muted small">Wake-up processing</span></div>
+                <div><strong>Background processing</strong><span class="muted small">Keeps scheduled work moving</span></div>
                 <span id="health-catchup" class="health-chip unknown">Checking…</span>
               </li>
             </ul>
@@ -120,16 +123,38 @@
             <div class="health-head">
               <div>
                 <h2>Quick actions</h2>
-                <p class="muted small">The three jobs you start most often.</p>
+                <p class="muted small">Common actions</p>
               </div>
             </div>
             <div class="quick-actions">
-              <button type="button" id="quick-new-campaign" class="btn btn-primary">+ New campaign</button>
-              <button type="button" id="run-queue-button" class="btn btn-ghost">Run queue now</button>
-              <button type="button" id="quick-force-catchup" class="btn btn-ghost">Force catch-up</button>
+              <button type="button" id="quick-new-campaign" class="btn btn-primary">New campaign</button>
+              <button type="button" id="run-queue-button" class="btn btn-ghost">Process pending emails</button>
+              <details class="quick-actions-more">
+                <summary>More actions</summary>
+                <button type="button" id="quick-force-catchup" class="btn btn-ghost">Catch up on missed work</button>
+              </details>
             </div>
           </section>
         </div>
+
+        <section class="card availability-card" aria-label="Feature availability">
+          <div class="health-head">
+            <div>
+              <h2>Feature availability</h2>
+              <p class="muted small">Shows which features are on and the reason when one is off.</p>
+            </div>
+            <details class="help-tip">
+              <summary aria-label="About feature availability">?</summary>
+              <div class="help-tip-panel">
+                <p><span class="help-label">How it works</span>This list checks the live status of follow-ups, reply tracking, and cross-sender exclusion.</p>
+                <p><span class="help-label">How to test</span>Turn reply tracking on or off for an account in Email accounts → Reply tracking, then click Refresh above. The status here updates.</p>
+              </div>
+            </details>
+          </div>
+          <ul id="feature-availability" class="availability-list">
+            <li><span class="muted small">Checking…</span></li>
+          </ul>
+        </section>
 
         <div class="console-toolbar">
           <div>
@@ -184,7 +209,7 @@
         </div>
 
         <nav class="detail-tabs" role="tablist" aria-label="Campaign sections">
-          <button type="button" class="report-tab active" data-detail-tab="queue" role="tab" aria-selected="true">Queue / Recipients</button>
+          <button type="button" class="report-tab active" data-detail-tab="queue" role="tab" aria-selected="true">Email status</button>
           <button type="button" class="report-tab" data-detail-tab="report" role="tab" aria-selected="false">Report / Analytics</button>
           <button type="button" class="report-tab" data-detail-tab="settings" role="tab" aria-selected="false">Settings</button>
         </nav>
@@ -197,8 +222,16 @@
             <button type="button" class="filter-chip" data-queue-filter="bounced" aria-pressed="false">Bounced</button>
             <button type="button" class="filter-chip" data-queue-filter="awaiting" aria-pressed="false">Awaiting follow-up</button>
             <button type="button" class="filter-chip" data-queue-filter="deduped" aria-pressed="false">Deduplicated</button>
-            <button type="button" class="filter-chip" data-queue-filter="queued" aria-pressed="false">Queued</button>
+            <button type="button" class="filter-chip" data-queue-filter="queued" aria-pressed="false">In progress</button>
             <button type="button" class="filter-chip" data-queue-filter="failed" aria-pressed="false">Failed</button>
+            <details class="help-tip">
+              <summary aria-label="About recipient filters">?</summary>
+              <div class="help-tip-panel">
+                <p><span class="help-label">Cross-sender exclusion</span>A person already pitched from any campaign or email account is marked <strong>Deduplicated</strong> and is not emailed again. Only the first email is checked; follow-ups stay in the original campaign.</p>
+                <p><span class="help-label">Awaiting follow-up</span>Recipients whose next follow-up is scheduled but not sent yet.</p>
+                <p><span class="help-label">How to test</span>Add the same address to two campaigns. After the first sends, the second campaign shows it as Deduplicated. Use the Deduplicated filter to list these rows.</p>
+              </div>
+            </details>
           </div>
           <div class="table-scroll">
             <table class="recipient-table">
@@ -227,7 +260,16 @@
           <div class="sequence-builder" data-sequence="settings">
             <div class="sequence-head">
               <div>
-                <h4>Email sequence</h4>
+                <div class="title-with-help">
+                  <h4>Email sequence</h4>
+                  <details class="help-tip">
+                    <summary aria-label="About the follow-up plan">?</summary>
+                    <div class="help-tip-panel">
+                      <p><span class="help-label">What it does</span>Sends up to five follow-up emails after the first email, in the same thread. A bounce or a reply stops the remaining steps.</p>
+                      <p><span class="help-label">How to test</span>Add one follow-up with a 1-day wait and save. Open the Email status tab. The recipient shows Awaiting follow-up until the next send date.</p>
+                    </div>
+                  </details>
+                </div>
                 <p class="muted small">Sent in order after the initial email, in the same thread. A bounce cancels the remaining steps.</p>
               </div>
               <label class="check">
@@ -313,9 +355,9 @@
         <div class="console-toolbar">
           <div>
             <h2>Sending accounts</h2>
-            <p class="muted small">SMTP app passwords and OAuth tokens are encrypted at rest.</p>
+            <p class="muted small">Email account passwords are stored securely.</p>
           </div>
-          <button type="button" id="new-sender-button" class="btn btn-primary btn-sm">+ New sender</button>
+          <button type="button" id="new-sender-button" class="btn btn-primary btn-sm">Add email account</button>
         </div>
         <div id="sender-list" class="card-list"></div>
       </section>
@@ -323,14 +365,14 @@
       <!-- SENDER DETAIL (segmented by job) -->
       <section id="page-sender-detail" class="tab-panel hidden" role="tabpanel">
         <div class="detail-topbar">
-          <button type="button" id="sender-detail-back" class="btn btn-ghost btn-sm">&larr; Senders</button>
+          <button type="button" id="sender-detail-back" class="btn btn-ghost btn-sm">&larr; Email accounts</button>
           <div class="detail-title">
-            <h2 id="sender-detail-name">Sender</h2>
+            <h2 id="sender-detail-name">Email account</h2>
             <span id="sender-detail-tracking" class="health-chip unknown">Checking…</span>
             <span id="sender-detail-sub" class="muted small"></span>
           </div>
           <div class="toolbar-actions">
-            <button type="button" id="sender-detail-test" class="btn btn-ghost btn-sm">Send test</button>
+            <button type="button" id="sender-detail-test" class="btn btn-ghost btn-sm">Check account</button>
             <button type="button" id="sender-detail-edit" class="btn btn-ghost btn-sm">Edit</button>
             <button type="button" id="sender-detail-delete" class="btn btn-danger-ghost btn-sm">Delete</button>
           </div>
@@ -338,9 +380,9 @@
 
         <nav class="detail-tabs" role="tablist" aria-label="Sender sections">
           <button type="button" class="report-tab active" data-sender-tab="overview" role="tab" aria-selected="true">Overview</button>
-          <button type="button" class="report-tab" data-sender-tab="auth" role="tab" aria-selected="false">Authentication / DNS</button>
-          <button type="button" class="report-tab" data-sender-tab="imap" role="tab" aria-selected="false">IMAP Settings</button>
-          <button type="button" class="report-tab" data-sender-tab="limits" role="tab" aria-selected="false">Limits</button>
+          <button type="button" class="report-tab" data-sender-tab="auth" role="tab" aria-selected="false">Domain setup</button>
+          <button type="button" class="report-tab" data-sender-tab="imap" role="tab" aria-selected="false">Reply tracking</button>
+          <button type="button" class="report-tab" data-sender-tab="limits" role="tab" aria-selected="false">Sending limits</button>
         </nav>
 
         <div id="sender-tab-overview" class="detail-panel">
@@ -353,29 +395,29 @@
           <div class="card detail-form">
             <div class="limits-head">
               <div>
-                <h3>Authentication / DNS</h3>
-                <p class="muted small">These values describe the domain this sender uses. Check DNS after changing them.</p>
+                <h3>Domain setup</h3>
+                <p class="muted small">These optional settings help email providers trust messages from your domain.</p>
               </div>
-              <button type="button" id="sd-save-auth" class="btn btn-primary btn-sm">Save authentication</button>
+              <button type="button" id="sd-save-auth" class="btn btn-primary btn-sm">Save domain settings</button>
             </div>
             <div class="grid grid-3 settings-fields">
-              <label><span class="field-label">DKIM selector</span>
+              <label><span class="field-label">Message signature (DKIM selector)</span>
                 <input id="sd-dkim" maxlength="100" placeholder="e.g. zoho">
               </label>
-              <label><span class="field-label">SPF include</span>
+              <label><span class="field-label">Approved email service (SPF)</span>
                 <input id="sd-spf" maxlength="255" placeholder="include:zoho.com">
               </label>
-              <label><span class="field-label">DMARC policy</span>
+              <label><span class="field-label">Spoofing protection (DMARC)</span>
                 <select id="sd-dmarc">
-                  <option value="none">p=none — monitor</option>
-                  <option value="quarantine">p=quarantine</option>
-                  <option value="reject">p=reject</option>
+                  <option value="none">Monitor only</option>
+                  <option value="quarantine">Mark suspicious messages</option>
+                  <option value="reject">Reject suspicious messages</option>
                 </select>
               </label>
             </div>
             <div class="catchup-actions">
-              <button type="button" id="sd-dns-check" class="btn btn-ghost btn-sm">Run DNS check</button>
-              <span class="muted small">Results appear below.</span>
+              <button type="button" id="sd-dns-check" class="btn btn-ghost btn-sm">Check domain setup</button>
+              <span class="muted small">Results appear below. Ask your email provider for any missing values.</span>
             </div>
             <div id="sd-dns-result" class="dns-grid"></div>
           </div>
@@ -385,34 +427,45 @@
           <div class="card detail-form">
             <div class="limits-head">
               <div>
-                <h3>IMAP settings</h3>
-                <p class="muted small">Reply and bounce tracking reads this mailbox. Leave the host blank to use the provider default.</p>
+                <div class="title-with-help">
+                  <h3>Reply tracking</h3>
+                  <details class="help-tip">
+                    <summary aria-label="About reply tracking">?</summary>
+                    <div class="help-tip-panel">
+                      <p><span class="help-label">What it does</span>Checks this inbox for replies and bounces and updates recipient status in each campaign.</p>
+                      <p><span class="help-label">Why it may be off</span>Turn on "Check this inbox for replies" to use it. Gmail push needs a Pub/Sub topic on the server. IMAP IDLE needs a long-running server; without it the app checks by polling.</p>
+                      <p><span class="help-label">How to test</span>Turn it on, save, then click "Check reply tracking". It reports how many messages it found.</p>
+                    </div>
+                  </details>
+                </div>
+                <p class="muted small">Check this inbox for replies and bounced messages. Leave server details blank to use your provider's defaults.</p>
               </div>
-              <button type="button" id="sd-imap-save" class="btn btn-primary btn-sm">Save IMAP settings</button>
+              <button type="button" id="sd-imap-save" class="btn btn-primary btn-sm">Save reply settings</button>
             </div>
             <div class="grid grid-3 settings-fields">
-              <label><span class="field-label">IMAP host</span>
+              <label><span class="field-label">Incoming mail server</span>
                 <input id="sd-imap-host" maxlength="255" placeholder="imap.zoho.com">
               </label>
-              <label><span class="field-label">Port</span>
+              <label><span class="field-label">Server port</span>
                 <input id="sd-imap-port" type="number" min="0" max="65535" placeholder="993">
               </label>
-              <label><span class="field-label">Security</span>
+              <label><span class="field-label">Secure connection</span>
                 <select id="sd-imap-security">
                   <option value="">Provider default</option>
-                  <option value="ssl">SSL</option>
-                  <option value="starttls">STARTTLS</option>
-                  <option value="none">None</option>
+                  <option value="ssl">Secure from the start (SSL; usually port 993)</option>
+                  <option value="starttls">Secure after connecting (STARTTLS)</option>
+                  <option value="none">No security</option>
                 </select>
               </label>
             </div>
-            <label><span class="field-label">IMAP username <span class="optional">(blank = SMTP username)</span></span>
-              <input id="sd-imap-username" maxlength="320" placeholder="you@yourdomain.com">
+            <label><span class="field-label">Mailbox email <span class="optional">(leave blank to use the sending email)</span></span>
+              <input id="sd-imap-username" maxlength="320" placeholder="Leave blank to use the sending email">
             </label>
-            <label class="check"><input id="sd-imap-enabled" type="checkbox"> Poll this mailbox for replies</label>
+            <label class="check"><input id="sd-imap-enabled" type="checkbox"> Check this inbox for replies</label>
+            <p class="helper-line">After you save, click "Check reply tracking" to test the connection. The Dashboard Feature availability card shows whether push, IDLE, or polling is active.</p>
             <div class="catchup-actions">
-              <button type="button" id="sd-imap-test" class="btn btn-ghost btn-sm">Test IMAP</button>
-              <span class="muted small">The test logs in and counts messages. It sends nothing.</span>
+              <button type="button" id="sd-imap-test" class="btn btn-ghost btn-sm">Check reply tracking</button>
+              <span class="muted small">This check won't send an email.</span>
             </div>
             <div id="sd-imap-result" class="notice hidden" role="status" aria-live="polite"></div>
           </div>
@@ -423,7 +476,7 @@
             <div class="limits-head">
               <div>
                 <h3>Limits</h3>
-                <p class="muted small">Sender caps sit on top of global and campaign limits. Zero means unlimited; warm-up still applies.</p>
+                <p class="muted small">These limits work alongside your campaign limits. Zero means no account-specific limit.</p>
               </div>
               <button type="button" id="sd-save-limits" class="btn btn-primary btn-sm">Save limits</button>
             </div>
@@ -435,7 +488,7 @@
                 <input id="sd-daily" type="number" min="0" max="1000" placeholder="0">
               </label>
             </div>
-            <label class="check"><input id="sd-warmup-disabled" type="checkbox"> Skip warm-up (use the full daily cap immediately)</label>
+            <label class="check"><input id="sd-warmup-disabled" type="checkbox"> Use the full daily limit right away</label>
             <p class="muted small" id="sd-warmup-note"></p>
           </div>
         </div>
@@ -484,26 +537,84 @@
         <div class="card settings-limits serverless-card">
           <div class="limits-head">
             <div>
-              <h3>Serverless deployment (Vercel)</h3>
-              <p class="muted small">Vercel puts the app to sleep. When enabled, opening this dashboard will automatically process any emails that were missed while the server was asleep, provided it is within the sending window.</p>
+              <h3>Automatic processing</h3>
+              <p class="muted small">When the app has been idle, opening this dashboard checks for emails that were missed and processes them during the allowed sending hours.</p>
             </div>
-            <span id="catchup-status" class="catchup-status muted small">Last catch-up: —</span>
+            <span id="catchup-status" class="catchup-status muted small">Last check: —</span>
           </div>
           <label class="catchup-toggle">
             <input id="catchup-enabled" type="checkbox" checked>
-            <span>Enable wake-up catch-up</span>
+            <span>Check for missed emails automatically</span>
           </label>
           <div class="catchup-actions">
-            <button type="button" id="force-catchup-button" class="btn btn-ghost btn-sm">Force catch-up now</button>
-            <span id="catchup-detail" class="muted small">Overdue sends are claimed as soon as the queue wakes.</span>
+            <button type="button" id="force-catchup-button" class="btn btn-ghost btn-sm">Check for missed emails now</button>
+            <span id="catchup-detail" class="muted small">Missed emails are sent only during your allowed sending hours.</span>
           </div>
         </div>
         <div class="card settings-summary">
           <div id="settings-status" class="entity-meta">
-            <span>SMTP provider: <b id="settings-smtp">—</b></span>
-            <span>Worker: <b id="settings-worker">—</b></span>
+            <span>Email provider: <b id="settings-smtp">—</b></span>
+            <span>Sending schedule: <b id="settings-worker">—</b></span>
             <span>Account: <b id="settings-account">—</b></span>
           </div>
+        </div>
+      </section>
+      <!-- WHAT'S NEW / HOW TO TEST -->
+      <section id="page-whats-new" class="tab-panel hidden" role="tabpanel">
+        <div class="console-toolbar">
+          <div>
+            <h2>What's new and how to test</h2>
+            <p class="muted small">The current features, where to find them, and how to check each one works. Test with your own email address first.</p>
+          </div>
+        </div>
+        <div class="guide-grid">
+          <article class="card guide-card">
+            <h3>Follow-up plan</h3>
+            <p><span class="help-label">What it does</span>Sends up to five follow-up emails after the first email, in the same thread. Each step waits a set number of days. A bounce or a reply stops the remaining steps.</p>
+            <p class="guide-where"><span class="help-label">Where to find it</span>Campaigns → New campaign → Step 3 — Sequence. To change an existing campaign, open it → Settings tab → Email sequence.</p>
+            <p class="guide-step-label">How to test</p>
+            <ol>
+              <li>Create a campaign with your own email address, add one follow-up with a 1-day wait, and save it.</li>
+              <li>Open the campaign → Email status. The Step column shows 0 for the initial email.</li>
+              <li>After the first email sends, the recipient shows <strong>Awaiting follow-up</strong> and the Next follow-up column shows a date.</li>
+              <li>After the follow-up sends, the Step column shows 1. The recipient shows <strong>Replied</strong> if they answer.</li>
+            </ol>
+          </article>
+          <article class="card guide-card">
+            <h3>Reply tracking</h3>
+            <p><span class="help-label">What it does</span>Checks a sending account's inbox and marks matching recipients as Replied or Bounced. Gmail accounts can use Gmail push. Other accounts use IMAP IDLE on a long-running server, or polling as a fallback. Polling still works when push or IDLE is off.</p>
+            <p class="guide-where"><span class="help-label">Where to find it</span>Email accounts → open an account → Reply tracking tab. You can also turn it on in the account wizard under "Track replies automatically". The Dashboard Feature availability card shows the current method and the reason if it is off.</p>
+            <p class="guide-step-label">How to test</p>
+            <ol>
+              <li>Open an account → Reply tracking, tick "Check this inbox for replies", then save.</li>
+              <li>Click "Check reply tracking". A message says how many messages were found.</li>
+              <li>Send a test campaign to your own address and reply from that address.</li>
+              <li>Open the campaign → Email status. The recipient status becomes <strong>Replied</strong>.</li>
+            </ol>
+          </article>
+          <article class="card guide-card">
+            <h3>Cross-sender exclusion</h3>
+            <p><span class="help-label">What it does</span>Stops the same person from getting the first email twice from different campaigns or different email accounts. If an address was already pitched, the new campaign marks the recipient <strong>Deduplicated</strong> and does not send. Follow-ups stay in the original campaign.</p>
+            <p class="guide-where"><span class="help-label">Where to find it</span>It is on by default for every campaign. Open a campaign → Email status → filter <strong>Deduplicated</strong>. The row tooltip names the campaign that pitched first.</p>
+            <p class="guide-step-label">How to test</p>
+            <ol>
+              <li>Create and send a campaign to your own email address.</li>
+              <li>Create a second campaign that includes the same address.</li>
+              <li>Start the second campaign. Open it → Email status. The address shows <strong>Deduplicated</strong>.</li>
+              <li>Click the Deduplicated filter to list only those rows.</li>
+            </ol>
+          </article>
+        </div>
+        <div class="console-toolbar brands-toolbar">
+          <div>
+            <h2>Feature availability</h2>
+            <p class="muted small">Why a feature may be off. The same list appears on the Dashboard.</p>
+          </div>
+        </div>
+        <div class="card guide-card">
+          <ul id="whats-new-availability" class="availability-list">
+            <li><span class="muted small">Checking…</span></li>
+          </ul>
         </div>
       </section>
     </main>
@@ -535,7 +646,7 @@
               <label>Google Sheet URL <span class="req">*</span>
                 <input id="campaign-sheet-url" maxlength="1000" placeholder="https://docs.google.com/spreadsheets/d/…">
               </label>
-              <div class="grid grid-3">
+              <div class="grid grid-2">
                 <label>Tab name
                   <input id="campaign-sheet-tab" maxlength="100" placeholder="Leads (optional)">
                 </label>
@@ -589,7 +700,17 @@
               <div class="sequence-builder" data-sequence="campaign">
                 <div class="sequence-head">
                   <div>
-                    <h5>Email sequence</h5>
+                    <div class="title-with-help">
+                      <h5>Email sequence</h5>
+                      <details class="help-tip">
+                        <summary aria-label="About the follow-up plan">?</summary>
+                        <div class="help-tip-panel">
+                          <p><span class="help-label">What it does</span>Sends up to five follow-up emails after the first email, in the same thread. Each step waits the number of days you set.</p>
+                          <p><span class="help-label">Where to find it</span>Here in Step 3 — Sequence. To change an existing campaign, open it → Settings tab → Email sequence.</p>
+                          <p><span class="help-label">How to test</span>Add one follow-up with a 1-day wait, create the campaign, then check the Email status tab. The recipient shows Awaiting follow-up until it sends.</p>
+                        </div>
+                      </details>
+                    </div>
                     <p class="muted small">The initial email, then up to five follow-ups sent in the same thread.</p>
                   </div>
                   <label class="check">
@@ -710,8 +831,8 @@
     <div class="modal-card wide-modal">
       <div class="modal-header">
         <div>
-          <h3 id="sender-modal-title">New sender</h3>
-          <p class="muted small">Use an app password, not your normal mailbox password.</p>
+          <h3 id="sender-modal-title">Add email account</h3>
+          <p class="muted small">Use the password from your email provider. Some providers require a separate app password.</p>
         </div>
         <button type="button" class="close-btn" data-close="sender-modal" aria-label="Close">&times;</button>
       </div>
@@ -719,7 +840,7 @@
         <div class="modal-body">
           <div class="wizard-steps" data-wizard="sender">
             <div class="wizard-step" data-step="1">
-              <h4>Step 1 — Connect</h4>
+              <h4>Step 1 — Email account</h4>
               <div class="grid grid-2">
                 <label>From email <span class="req">*</span>
                   <input id="sender-email" type="email" maxlength="320" required placeholder="sales@yourdomain.com">
@@ -729,126 +850,131 @@
                 </label>
               </div>
               <div class="grid grid-3">
-                <label>Provider
+                <label>Email provider
                   <select id="sender-provider">
-                    <option value="smtp">Custom SMTP</option>
+                    <option value="smtp">Other provider</option>
                     <option value="zoho">Zoho</option>
                     <option value="gmail">Gmail</option>
                   </select>
                 </label>
-                <label>SMTP host
-                  <input id="sender-host" maxlength="255" placeholder="smtp.yourdomain.com">
-                </label>
-                <label>Port
-                  <input id="sender-port" type="number" min="1" max="65535" placeholder="465 or 587">
+                <label>Email account password <span id="sender-password-req" class="req">*</span>
+                  <input id="sender-password" type="password" maxlength="500" autocomplete="new-password" placeholder="Password supplied by your provider">
                 </label>
               </div>
               <p id="sender-provider-hint" class="muted small">
-                Sending from your own domain? Pick <b>Custom SMTP</b> and copy the host, port, and
-                security mode from your mailbox host's SMTP settings (usually
-                <code>smtp.yourdomain.com</code> or <code>mail.yourdomain.com</code>), then add SPF,
-                DKIM, and DMARC for that domain in the fields below.
+                Choose your provider to fill in its connection details. If it's not listed, ask your email provider for the outgoing mail server settings.
               </p>
-              <div class="grid grid-3">
-                <label>Security
-                  <select id="sender-security">
-                    <option value="ssl">SSL</option>
-                    <option value="starttls">STARTTLS</option>
-                  </select>
-                </label>
-                <label>SMTP username
-                  <input id="sender-username" maxlength="320" placeholder="you@yourdomain.com (usually the same as From)">
-                </label>
-                <label>App password <span id="sender-password-req" class="req">*</span>
-                  <input id="sender-password" type="password" maxlength="500" autocomplete="new-password" placeholder="Leave blank to keep the saved password">
-                </label>
-              </div>
-              <div class="grid grid-2">
-                <label>Brand
-                  <input id="sender-brand" maxlength="100" placeholder="Optional label">
-                </label>
-                <label>Timezone
-                  <input id="sender-timezone" maxlength="80" list="timezone-list" placeholder="UTC">
-                </label>
-              </div>
+              <details id="sender-connection-details" class="mapping-details">
+                <summary>Advanced connection settings</summary>
+                <p class="muted small">Only change these if your email provider gives you different details. The server name is not your email address.</p>
+                <div class="grid grid-3">
+                  <label>Outgoing mail server
+                    <input id="sender-host" maxlength="255" placeholder="smtp.yourdomain.com">
+                  </label>
+                  <label>Server port
+                    <input id="sender-port" type="number" min="1" max="65535" placeholder="465 or 587">
+                  </label>
+                  <label>Secure connection
+                    <select id="sender-security">
+                      <option value="ssl">Secure from the start (SSL; usually port 465)</option>
+                      <option value="starttls">Secure after connecting (STARTTLS; usually port 587)</option>
+                    </select>
+                  </label>
+                  <label>Mailbox email <span class="optional">(usually the same as above)</span>
+                    <input id="sender-username" maxlength="320" placeholder="Leave blank to use the email above">
+                  </label>
+                </div>
+              </details>
+              <details class="mapping-details">
+                <summary>Optional account details</summary>
+                <div class="grid grid-2">
+                  <label>Brand
+                    <input id="sender-brand" maxlength="100" placeholder="Optional label">
+                  </label>
+                  <label>Timezone
+                    <input id="sender-timezone" maxlength="80" list="timezone-list" placeholder="UTC">
+                  </label>
+                </div>
+              </details>
               <!-- legacy outlook toggle -->
               <details class="mapping-details" id="sender-legacy-toggle">
-                <summary>Advanced / legacy (Outlook)</summary>
-                <p class="muted small">Legacy "outlook" senders are kept for editing only. Outlook/M365 needs OAuth and cannot authenticate via SMTP password.</p>
+                <summary>Older Outlook account settings</summary>
+                <p class="muted small">Microsoft 365 / Outlook needs a separate sign-in method. A mailbox password won't work for these older accounts.</p>
               </details>
             </div>
 
             <div class="wizard-step hidden" data-step="2">
-              <h4>Step 2 — Authentication</h4>
+              <h4>Step 2 — Domain setup</h4>
+              <p class="muted small">These optional records help inboxes trust email from your domain. Your provider can supply the values.</p>
               <div class="grid grid-3">
-                <label>DKIM selector
+                <label>Message signature (DKIM selector)
                   <input id="sender-dkim" maxlength="100" placeholder="e.g. zoho">
                 </label>
-                <label>SPF include <span class="optional">(per sending domain)</span>
-                  <input id="sender-spf" maxlength="255" list="spf-include-list" pattern="(include:[A-Za-z0-9.\-]+)?" title="A single include:provider.tld value, e.g. include:zoho.com" placeholder="include:zoho.com">
+                <label>Approved email service (SPF)
+                  <input id="sender-spf" maxlength="255" list="spf-include-list" pattern="(include:[A-Za-z0-9.\-]+)?" title="Copy the include value from your email provider, for example include:zoho.com" placeholder="Provided by your email service">
                 </label>
-                <label>DMARC policy <span class="optional">(strict alignment)</span>
+                <label>Spoofing protection (DMARC)
                   <select id="sender-dmarc">
-                    <option value="none">p=none — monitor</option>
-                    <option value="quarantine">p=quarantine</option>
-                    <option value="reject">p=reject</option>
+                    <option value="none">Monitor only</option>
+                    <option value="quarantine">Mark suspicious messages</option>
+                    <option value="reject">Reject suspicious messages</option>
                   </select>
                 </label>
               </div>
               <div class="smtp-health">
-                <button type="button" id="sender-test-dns-button" class="btn btn-ghost btn-sm">Test DNS</button>
-                <button type="button" id="sender-test-imap-button" class="btn btn-ghost btn-sm">Test IMAP</button>
+                <button type="button" id="sender-test-dns-button" class="btn btn-ghost btn-sm">Check domain setup</button>
                 <div id="sender-dns-inline-result" class="notice hidden" role="status" aria-live="polite"></div>
-                <div id="sender-imap-inline-result" class="notice hidden" role="status" aria-live="polite"></div>
               </div>
-              <div class="imap-block">
-                <h5>Reply detection (IMAP)</h5>
+              <details class="imap-block">
+                <summary>Track replies automatically <span class="optional">(optional)</span></summary>
+                <p class="helper-line">How to test: save this account, open it, go to the Reply tracking tab, then click "Check reply tracking".</p>
                 <p class="muted small">
-                  Optional. When enabled, the worker polls this mailbox for human
-                  replies and bounces. Leave the host blank to use the provider
-                  default.
+                  Check this inbox for replies and bounced messages. Leave the server details blank to use your provider's defaults.
                 </p>
                 <div class="grid grid-3">
-                  <label>IMAP host
+                  <label>Incoming mail server
                     <input id="sender-imap-host" maxlength="255" placeholder="imap.zoho.com">
                   </label>
-                  <label>Port
+                  <label>Server port
                     <input id="sender-imap-port" type="number" min="0" max="65535" placeholder="993">
                   </label>
-                  <label>Security
+                  <label>Secure connection
                     <select id="sender-imap-security">
                       <option value="">Provider default</option>
-                      <option value="ssl">SSL</option>
-                      <option value="starttls">STARTTLS</option>
-                      <option value="none">None</option>
+                      <option value="ssl">Secure from the start (SSL; usually port 993)</option>
+                      <option value="starttls">Secure after connecting (STARTTLS)</option>
+                      <option value="none">No security</option>
                     </select>
                   </label>
                 </div>
                 <div class="grid grid-2">
-                  <label>IMAP username <span class="optional">(blank = SMTP username)</span>
-                    <input id="sender-imap-username" maxlength="320" placeholder="you@yourdomain.com">
+                  <label>Mailbox email <span class="optional">(leave blank to use the sending email)</span>
+                    <input id="sender-imap-username" maxlength="320" placeholder="Leave blank to use the sending email">
                   </label>
-                  <label class="check"><input id="sender-imap-enabled" type="checkbox"> Poll this mailbox for replies</label>
+                  <label class="check"><input id="sender-imap-enabled" type="checkbox"> Check this inbox for replies</label>
                 </div>
                 <div id="sender-imap-health" class="imap-health"></div>
-                <button type="button" id="sender-imap-save" class="btn btn-ghost btn-sm">Save IMAP settings</button>
-              </div>
+                <div class="smtp-health">
+                  <button type="button" id="sender-test-imap-button" class="btn btn-ghost btn-sm">Check reply tracking</button>
+                  <button type="button" id="sender-imap-save" class="btn btn-ghost btn-sm">Save reply settings</button>
+                  <div id="sender-imap-inline-result" class="notice hidden" role="status" aria-live="polite"></div>
+                </div>
+              </details>
             </div>
 
             <div class="wizard-step hidden" data-step="3">
-              <h4>Step 3 — Limits</h4>
+              <h4>Step 3 — Sending pace</h4>
               <div class="grid grid-2">
-                <label>Sender hourly cap <span class="optional">(0 = unlimited)</span>
+                <label>Emails per hour <span class="optional">(0 = no limit)</span>
                   <input id="sender-hourly" type="number" min="0" max="100" placeholder="0">
                 </label>
-                <label>Sender daily cap <span class="optional">(0 = unlimited after warm-up)</span>
+                <label>Emails per day <span class="optional">(0 = no limit after warm-up)</span>
                   <input id="sender-daily" type="number" min="0" max="1000" placeholder="0">
                 </label>
               </div>
-              <label class="check"><input id="sender-warmup-disabled" type="checkbox"> Skip warm-up (use the full daily cap immediately)</label>
+              <label class="check"><input id="sender-warmup-disabled" type="checkbox"> Use the full daily limit right away</label>
               <p class="muted small">
-                New senders ramp from 5/day to 300/day over 12 days. Leave this
-                unchecked to protect a fresh sending domain.
+                New email accounts start slowly and gradually send more to protect inbox delivery.
               </p>
             </div>
           </div>
@@ -858,8 +984,8 @@
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost" data-close="sender-modal">Cancel</button>
           <button type="button" id="sender-wizard-back" class="btn btn-ghost">Back</button>
-          <button type="button" id="sender-wizard-next" class="btn btn-primary">Next</button>
-          <button type="submit" id="save-sender-button" class="btn btn-primary hidden">Save sender</button>
+          <button type="button" id="sender-wizard-next" class="btn btn-primary">Continue</button>
+          <button type="submit" id="save-sender-button" class="btn btn-primary hidden">Save email account</button>
         </div>
       </form>
     </div>
@@ -912,13 +1038,13 @@
     <div class="modal-card">
       <div class="modal-header">
         <div>
-          <h3 id="dns-modal-title">DNS authentication</h3>
-          <p class="muted small" id="dns-subtitle">SPF, DKIM, and DMARC for this sender.</p>
+          <h3 id="dns-modal-title">Email domain setup</h3>
+          <p class="muted small" id="dns-subtitle">Check whether this domain is ready to send reliably.</p>
         </div>
         <button type="button" class="close-btn" data-close="dns-modal" aria-label="Close">&times;</button>
       </div>
       <div id="dns-body" class="modal-body">
-        <p class="muted">Checking DNS…</p>
+        <p class="muted">Checking your domain…</p>
       </div>
       <div class="modal-footer">
         <button type="button" id="dns-refresh-button" class="btn btn-ghost">Re-check</button>
@@ -932,21 +1058,21 @@
     <div class="modal-card">
       <div class="modal-header">
         <div>
-          <h3 id="test-modal-title">Test sender</h3>
-          <p class="muted small" id="test-subtitle">Leave the recipient blank to only test the SMTP login.</p>
+          <h3 id="test-modal-title">Check email account</h3>
+          <p class="muted small" id="test-subtitle">Add an address to send a sample email. Leave it blank to check that this account can connect.</p>
         </div>
         <button type="button" class="close-btn" data-close="test-modal" aria-label="Close">&times;</button>
       </div>
       <form id="test-form">
         <div class="modal-body">
-          <label>Send a test email to
+          <label>Send a sample to <span class="optional">(optional)</span>
             <input id="test-recipient" type="email" maxlength="320" placeholder="you@yourdomain.com">
           </label>
           <div id="test-result" class="notice hidden" role="status" aria-live="polite"></div>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost" data-close="test-modal">Close</button>
-          <button type="submit" id="run-test-button" class="btn btn-primary">Run test</button>
+          <button type="submit" id="run-test-button" class="btn btn-primary">Check account</button>
         </div>
       </form>
     </div>
@@ -1053,6 +1179,6 @@
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   <!-- Bump ?v= when campaigns.js changes; a build-time hash would remove this manual step. -->
-  <script src="/frontend/campaigns.js?v=20261216-mega-hci-overhaul"></script>
+  <script src="/frontend/campaigns.js?v=20261221-feature-guide"></script>
 </body>
 </html>
