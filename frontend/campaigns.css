@@ -320,6 +320,9 @@ label > textarea { width: 100%; }
   font-size: 11.5px;
   color: var(--muted);
 }
+.sheet-preview .preview-meta.preview-meta-split { justify-content: space-between; }
+.sheet-preview .preview-meta.preview-meta-center { align-items: center; }
+.sheet-preview .preview-meta-split .field-indicator { gap: 10px; }
 .sheet-preview .preview-meta b {
   color: var(--ink);
   font-weight: 500;
@@ -758,13 +761,20 @@ label > textarea { width: 100%; }
 /* ---------- Campaign cards ---------- */
 .campaign-card-title { min-width: 0; }
 .campaign-progress {
+  display: block;
+  width: 100%;
   height: 6px;
+  padding: 0;
   border-radius: 999px;
   background: var(--paper);
   border: 1px solid var(--line);
   overflow: hidden;
+  appearance: none;
+  -webkit-appearance: none;
 }
-.campaign-progress span { display: block; height: 100%; background: var(--green); }
+.campaign-progress::-webkit-progress-bar { background: var(--paper); border-radius: 999px; }
+.campaign-progress::-webkit-progress-value { background: var(--green); border-radius: 999px; }
+.campaign-progress::-moz-progress-bar { background: var(--green); border-radius: 999px; }
 .campaign-card-actions { justify-content: flex-start; }
 
 /* ---------- Detail pages ---------- */
