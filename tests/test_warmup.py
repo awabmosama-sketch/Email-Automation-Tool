@@ -111,6 +111,7 @@ def test_warmup_daily_limit_zero_sender_is_capped(monkeypatch):
             "events": [],
         }
     )
+    monkeypatch.setattr(outreach.database, "is_configured", lambda: False)
     monkeypatch.setattr(outreach, "_mutate", lambda mutator: mutator(state))
 
     claimed = 0

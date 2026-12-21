@@ -69,6 +69,7 @@ def _prepare(monkeypatch, state, now):
         return True, "", ""
 
     monkeypatch.setattr(outreach, "_now", lambda: now)
+    monkeypatch.setattr(outreach.database, "is_configured", lambda: False)
     monkeypatch.setattr(outreach, "load_state", lambda: copy.deepcopy(state))
     monkeypatch.setattr(outreach, "_mutate", lambda mutator: mutator(state))
     monkeypatch.setattr(outreach, "_assert_queue_backend", lambda: None)

@@ -7,7 +7,6 @@ so the suite runs without a mailbox or network access.
 
 from datetime import datetime, timedelta, timezone
 
-import pytest
 from fastapi.testclient import TestClient
 
 from backend import app as app_module
@@ -135,6 +134,7 @@ def _wire(monkeypatch, state, *, messages=None, error=None, sent=None):
     monkeypatch.setattr(outreach, "_now", lambda: clock["now"])
     monkeypatch.setattr(outreach, "_mutate", lambda mutator: mutator(state))
     monkeypatch.setattr(outreach, "load_state", lambda: state)
+    monkeypatch.setattr(outreach.database, "is_configured", lambda: False)
     monkeypatch.setattr(outreach, "_assert_queue_backend", lambda: None)
     monkeypatch.setattr(outreach, "decrypt_sender_account", lambda account: dict(account))
     monkeypatch.setattr(outreach.suppressions, "is_suppressed", lambda email: False)
@@ -178,6 +178,25 @@ def test_human_reply_marks_replied_and_cancels_followups(monkeypatch):
     replied_events = [event for event in state["events"] if event["type"] == "replied"]
     assert len(replied_events) == 1
     assert replied_events[0]["message"] == "Replied: Re: Original subject"
+
+
+def test_threaded_reply_from_alias_stops_queued_followup(monkeypatch):
+    state = _state(followups=[{"delay_days": 2, "template_id": "tpl_f1"}])
+    _, sent, _ = _wire(
+        monkeypatch,
+        state,
+        messages=[_message(from_addr="lead-alias@example.net")],
+    )
+
+    result = reply_tracker.imap_poll_once()
+    outreach.process_queue(max_sends=1)
+
+    recipient = state["recipients"][0]
+    assert result["processed"] == 1
+    assert sent == []
+    assert recipient["status"] == "replied"
+    assert recipient["sequence_complete"] is True
+    assert recipient["next_followup_at"] is None
 
 
 def test_auto_reply_does_not_cancel_followups(monkeypatch):

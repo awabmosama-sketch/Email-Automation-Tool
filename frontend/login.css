@@ -1,16 +1,20 @@
 :root {
-  --ink: #18211f;
-  --muted: #6d7773;
-  --line: #d9ded8;
-  --paper: #f5f6f1;
-  --white: #fffef9;
-  --green: #156b50;
-  --green-dark: #0f5a42;
-  --green-soft: #e3f2e9;
-  --red: #b42318;
-  --red-soft: #fff5f5;
-  --mono: "DM Mono", monospace;
-  --display: "Space Grotesk", sans-serif;
+  color-scheme: dark;
+  --ink: #e6e8ea;
+  --muted: #9ba1a8;
+  --line: #262b31;
+  --line-strong: #363c44;
+  --paper: #0f1216;
+  --white: #161a20;
+  --accent: #3f7d67;
+  --accent-dark: #356a58;
+  --accent-text: #9cc7b7;
+  --accent-soft: #1a2a24;
+  --red: #e09a9a;
+  --red-soft: #2e1d1f;
+  --red-line: #4d2f33;
+  --mono: "Inter", sans-serif;
+  --display: "Inter", sans-serif;
 }
 
 * { box-sizing: border-box; }
@@ -27,17 +31,7 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-body::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  opacity: 0.32;
-  background-image: radial-gradient(#aeb8ae 0.7px, transparent 0.7px);
-  background-size: 20px 20px;
-}
-
-.shell { position: relative; width: 100%; max-width: 430px; }
+.shell { width: 100%; max-width: 430px; }
 
 .brand {
   display: inline-flex;
@@ -53,28 +47,28 @@ body::before {
   place-items: center;
   width: 38px;
   height: 38px;
-  border-radius: 11px;
-  background: var(--green);
-  color: #fff;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
   font: 500 12px var(--mono);
   letter-spacing: 0.04em;
 }
 
 .brand-logo { display: block; width: 20px; height: 20px; }
 
-.brand strong { display: block; font-size: 15px; letter-spacing: -0.02em; }
-.brand small { display: block; color: var(--muted); font: 10px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
+.brand strong { display: block; font: 700 16px "Plus Jakarta Sans", sans-serif; letter-spacing: -0.02em; }
+.brand small { display: block; color: var(--muted); font: 11px var(--display); letter-spacing: 0; text-transform: none; }
 
 .card {
   padding: 30px;
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: 12px;
   background: var(--white);
-  box-shadow: 0 18px 50px rgba(24, 33, 31, 0.08);
 }
 
-.eyebrow { margin: 0 0 8px; color: var(--green); font: 500 10px var(--mono); letter-spacing: 0.14em; text-transform: uppercase; }
-h1 { margin: 0; font-size: 32px; line-height: 1.05; letter-spacing: -0.045em; font-weight: 600; }
+.eyebrow { margin: 0 0 8px; color: var(--muted); font: 600 11px var(--display); letter-spacing: 0.08em; text-transform: uppercase; }
+h1 { margin: 0; font: 700 30px/1.1 "Plus Jakarta Sans", sans-serif; letter-spacing: -0.035em; }
 .sub { margin: 10px 0 24px; color: var(--muted); font-size: 14px; line-height: 1.5; }
 
 form { display: grid; gap: 15px; }
@@ -82,8 +76,8 @@ form { display: grid; gap: 15px; }
 label {
   display: grid;
   gap: 7px;
-  color: var(--muted);
-  font: 500 10.5px var(--mono);
+  color: #cfd3d8;
+  font: 500 12px var(--display);
   letter-spacing: 0.055em;
   text-transform: uppercase;
 }
@@ -91,19 +85,20 @@ label {
 input {
   width: 100%;
   padding: 12px 13px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: #fbfbf6;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--paper);
   color: var(--ink);
   font: 14px var(--display);
   letter-spacing: normal;
   text-transform: none;
   outline: none;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+  transition: border-color 0.15s ease;
 }
 
-input::placeholder { color: #9aa39e; }
-input:focus { border-color: var(--green); background: #fff; box-shadow: 0 0 0 3px var(--green-soft); }
+input::placeholder { color: #707780; }
+input:hover { border-color: var(--muted); }
+input:focus { border-color: var(--accent-text); }
 
 .password-wrap { position: relative; }
 .password-wrap input { padding-right: 66px; }
@@ -117,19 +112,19 @@ input:focus { border-color: var(--green); background: #fff; box-shadow: 0 0 0 3p
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--green);
+  color: var(--accent-text);
   font: 600 10px var(--mono);
   letter-spacing: 0.06em;
   text-transform: uppercase;
   cursor: pointer;
 }
 
-.toggle:hover { background: var(--green-soft); }
+.toggle:hover { background: var(--accent-soft); }
 
 .error {
   display: none;
   padding: 10px 13px;
-  border: 1px solid #f3c4bd;
+  border: 1px solid var(--red-line);
   border-left: 3px solid var(--red);
   border-radius: 7px;
   background: var(--red-soft);
@@ -140,6 +135,17 @@ input:focus { border-color: var(--green); background: #fff; box-shadow: 0 0 0 3p
 
 .error.show { display: block; }
 
+* { scrollbar-width: thin; scrollbar-color: var(--line-strong) var(--paper); }
+*::-webkit-scrollbar { width: 9px; height: 9px; }
+*::-webkit-scrollbar-track { background: var(--paper); }
+*::-webkit-scrollbar-thumb {
+  border: 2px solid var(--paper);
+  border-radius: 6px;
+  background: var(--line-strong);
+}
+*::-webkit-scrollbar-thumb:hover { background: #4a515a; }
+*::-webkit-scrollbar-corner { background: var(--paper); }
+
 .submit {
   display: inline-flex;
   align-items: center;
@@ -148,20 +154,19 @@ input:focus { border-color: var(--green); background: #fff; box-shadow: 0 0 0 3p
   width: 100%;
   margin-top: 4px;
   padding: 12px 16px;
-  border: 1px solid var(--green);
-  border-radius: 9px;
-  background: var(--green);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--accent);
   color: #fff;
   font: 600 13px var(--display);
   letter-spacing: -0.01em;
   cursor: pointer;
-  box-shadow: 0 6px 16px rgba(21, 107, 80, 0.2);
-  transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+  transition: background 0.15s ease, border-color 0.15s ease;
 }
 
-.submit:hover:not(:disabled) { background: var(--green-dark); border-color: var(--green-dark); transform: translateY(-1px); }
+.submit:hover:not(:disabled) { background: var(--accent-dark); border-color: var(--accent-dark); }
 .submit:disabled { opacity: 0.55; cursor: wait; }
-.submit:focus-visible, .toggle:focus-visible, input:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+.submit:focus-visible, .toggle:focus-visible, input:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
 
 .foot {
   margin-top: 20px;
@@ -177,7 +182,7 @@ input:focus { border-color: var(--green); background: #fff; box-shadow: 0 0 0 3p
 
 @media (max-width: 480px) {
   .card { padding: 22px; }
-  h1 { font-size: 28px; }
+  h1 { font-size: 26px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

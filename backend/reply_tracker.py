@@ -1,7 +1,9 @@
-"""IMAP reply and bounce detection for campaign recipients.
+"""Reply and bounce detection orchestrator (IMAP IDLE, Gmail push, polling safety net).
 
-The IMAP client is injectable: tests monkeypatch ``fetch_messages`` (not
+The IMAP transport is injectable: tests monkeypatch ``fetch_messages`` (not
 ``_imap_fetch``) to feed fake message dicts without a live server.
+All reply matching, deduplication, and durable cancellation go through
+``reply_processor.apply_messages``.
 """
 
 from __future__ import annotations
@@ -13,12 +15,13 @@ import re
 import socket
 import ssl
 import threading
-from datetime import timezone
+from datetime import datetime, timezone
 from email.header import decode_header, make_header
 from email.utils import parseaddr, parsedate_to_datetime
 from typing import Any
 
-from . import outreach, pitch_ledger
+from . import config, gmail_watcher, outreach, reply_processor
+from .imap_idle_watcher import ImapIdleManager
 
 logger = logging.getLogger("email-automation.reply-tracker")
 
@@ -32,9 +35,8 @@ AUTO_REPLY_SUBJECT_PREFIXES = (
     "ooo:",
 )
 
-# One lock per sender: two worker ticks in this process cannot fetch from the
-# same mailbox at once. A multi-process deployment needs a single poller (the
-# worker, or one cron caller) because this lock is process-local.
+# One lock per sender: two worker ticks (or an IDLE push + poll tick) in this
+# process cannot fetch from the same mailbox at once.
 _sender_locks: dict[str, threading.Lock] = {}
 _sender_locks_guard = threading.Lock()
 
@@ -52,7 +54,7 @@ class ImapProtocolError(Exception):
 
 
 # ---------------------------------------------------------------------------
-# IMAP transport
+# Message parsing (shared by IMAP and Gmail API)
 # ---------------------------------------------------------------------------
 
 
@@ -108,7 +110,8 @@ def _delivery_status_text(message: email.message.Message) -> str:
     return ""
 
 
-def _parse_message(uid: int, raw: bytes) -> dict[str, Any]:
+def parse_raw_message(uid: int, raw: bytes) -> dict[str, Any]:
+    """Parses RFC 5322 raw bytes into the normalized message dict."""
     message = email.message_from_bytes(raw)
     from_addr = parseaddr(_decode_header(message.get("From")))[1].strip().lower()
     subject = _decode_header(message.get("Subject"))
@@ -162,11 +165,16 @@ def _parse_message(uid: int, raw: bytes) -> dict[str, Any]:
     except (TypeError, ValueError, OverflowError):
         received_at = outreach._iso()
 
+    thread_index = _decode_header(
+        message.get("Thread-Index") or message.get("X-Conversation-Index")
+    )
+
     return {
         "uid": uid,
         "message_id": _decode_header(message.get("Message-ID")),
         "in_reply_to": _decode_header(message.get("In-Reply-To")),
         "references": _decode_header(message.get("References")),
+        "thread_index": thread_index,
         "from_addr": from_addr,
         "subject": subject,
         "received_at": received_at,
@@ -178,7 +186,18 @@ def _parse_message(uid: int, raw: bytes) -> dict[str, Any]:
     }
 
 
-def _imap_fetch(sender: dict, since_uid: int | None) -> list[dict]:
+# Backwards-compatible alias for existing callers/tests.
+_parse_message = parse_raw_message
+
+
+# ---------------------------------------------------------------------------
+# IMAP transport
+# ---------------------------------------------------------------------------
+
+
+def _imap_fetch(
+    sender: dict, since_uid: int | None, folder: str = "INBOX"
+) -> list[dict]:
     """Real IMAP implementation. Tests should monkeypatch fetch_messages()."""
     account = outreach.imap_config(sender)
     if not account["host"]:
@@ -207,16 +226,14 @@ def _imap_fetch(sender: dict, since_uid: int | None) -> list[dict]:
         try:
             client.login(account["username"], account["password"])
         except imaplib.IMAP4.error as error:
-            # Zoho Free rejects login here with "feature not available for your
-            # account". Preserve the server text verbatim for the UI.
             raise ImapAuthError(_error_text(error)) from error
         except (OSError, ssl.SSLError, socket.timeout) as error:
             raise ImapConnectionError(_error_text(error)) from error
 
         try:
-            status, _ = client.select("INBOX", readonly=True)
+            status, _ = client.select(folder, readonly=True)
             if status != "OK":
-                raise ImapProtocolError("INBOX could not be selected.")
+                raise ImapProtocolError(f"{folder} could not be selected.")
             if since_uid is None:
                 status, data = client.uid("search", None, "ALL")
             else:
@@ -224,7 +241,7 @@ def _imap_fetch(sender: dict, since_uid: int | None) -> list[dict]:
                     "search", None, f"UID {int(since_uid) + 1}:*"
                 )
             if status != "OK":
-                raise ImapProtocolError("INBOX search failed.")
+                raise ImapProtocolError(f"{folder} search failed.")
         except imaplib.IMAP4.error as error:
             raise ImapProtocolError(_error_text(error)) from error
         except (OSError, ssl.SSLError, socket.timeout) as error:
@@ -236,7 +253,7 @@ def _imap_fetch(sender: dict, since_uid: int | None) -> list[dict]:
         uids = sorted(int(token) for token in str(raw_uids).split() if token.isdigit())
         if since_uid is not None:
             uids = [uid for uid in uids if uid > int(since_uid)]
-        uids = uids[-outreach.MAX_IMAP_MESSAGES_PER_POLL:]
+        uids = uids[-outreach.MAX_IMAP_MESSAGES_PER_POLL :]
 
         messages: list[dict[str, Any]] = []
         for uid in uids:
@@ -252,7 +269,7 @@ def _imap_fetch(sender: dict, since_uid: int | None) -> list[dict]:
                     raw = item[1]
                     break
             if raw:
-                messages.append(_parse_message(uid, raw))
+                messages.append(parse_raw_message(uid, raw))
         return messages
     finally:
         if client is not None:
@@ -271,8 +288,16 @@ def fetch_messages(sender: dict, since_uid: int | None) -> list[dict]:
     return _imap_fetch(sender, since_uid)
 
 
+def _fetch_messages_for_folder(
+    sender: dict, since_uid: int | None, folder: str = "INBOX"
+) -> list[dict]:
+    if folder == "INBOX":
+        return fetch_messages(sender, since_uid)
+    return _imap_fetch(sender, since_uid, folder=folder)
+
+
 # ---------------------------------------------------------------------------
-# Detection
+# Locking & backwards-compatible delegation to reply_processor
 # ---------------------------------------------------------------------------
 
 
@@ -281,79 +306,10 @@ def _lock_for(sender_id: str) -> threading.Lock:
         return _sender_locks.setdefault(sender_id, threading.Lock())
 
 
-def _tokens(value: Any) -> list[str]:
-    return [token for token in str(value or "").replace(",", " ").split() if token]
-
-
 def _recipients_for_sender(
     state: dict[str, Any], sender: dict[str, Any]
 ) -> list[dict[str, Any]]:
-    sender_id = sender.get("id")
-    campaign_ids = {
-        campaign.get("id")
-        for campaign in state["campaigns"]
-        if campaign.get("sender_id") == sender_id
-    }
-    return [
-        recipient
-        for recipient in state["recipients"]
-        if recipient.get("sender_id") == sender_id
-        or recipient.get("campaign_id") in campaign_ids
-    ]
-
-
-def _match_by_threading(
-    recipients: list[dict[str, Any]], message: dict[str, Any]
-) -> dict[str, Any] | None:
-    candidates = set(_tokens(message.get("in_reply_to")))
-    references = _tokens(message.get("references"))
-    if not candidates and references:
-        candidates.add(references[0])
-    if not candidates:
-        return None
-    for recipient in recipients:
-        message_id = recipient.get("message_id")
-        thread = recipient.get("thread_references") or []
-        if message_id and message_id in candidates:
-            return recipient
-        if any(reference in candidates for reference in thread):
-            return recipient
-    return None
-
-
-def _match_by_sender_fallback(
-    recipients: list[dict[str, Any]], message: dict[str, Any]
-) -> dict[str, Any] | None:
-    from_addr = str(message.get("from_addr") or "").strip().lower()
-    subject = str(message.get("subject") or "").strip().lower()
-    received_at = outreach._parse_dt(message.get("received_at"))
-    if not from_addr or not subject.startswith("re:") or not received_at:
-        return None
-    for recipient in recipients:
-        sent_at = outreach._parse_dt(recipient.get("sent_at"))
-        if (
-            (recipient.get("email") or "").strip().lower() == from_addr
-            and sent_at
-            and received_at > sent_at
-        ):
-            return recipient
-    return None
-
-
-def _match_bounce_recipient(
-    recipients: list[dict[str, Any]], failed_email: str
-) -> dict[str, Any] | None:
-    target = (failed_email or "").strip().lower()
-    if not target:
-        return None
-    matches = [
-        recipient
-        for recipient in recipients
-        if (recipient.get("email") or "").strip().lower() == target
-        and recipient.get("status") != outreach.REPLIED_STATUS
-    ]
-    matches.sort(key=lambda recipient: recipient.get("sent_at") or "", reverse=True)
-    return matches[0] if matches else None
+    return reply_processor._recipients_for_sender(state, sender)
 
 
 def _apply_message(
@@ -363,132 +319,11 @@ def _apply_message(
     message: dict[str, Any],
     now,
 ) -> str:
-    now_iso = outreach._iso(now)
-    if message.get("is_bounce"):
-        reason = str(message.get("bounce_reason") or "").strip() or "unparseable NDR"
-        recipient = _match_bounce_recipient(
-            recipients, str(message.get("bounce_failed_recipient") or "")
-        )
-        if not recipient:
-            return "unrelated"
-        recipient["status"] = "bounced"
-        recipient["bounce_reason"] = reason
-        recipient["sequence_complete"] = True
-        recipient["next_followup_at"] = None
-        recipient["updated_at"] = now_iso
-        campaign = outreach._find(
-            state["campaigns"], recipient.get("campaign_id", "")
-        )
-        # Keep the global ledger current: future campaigns that reach this
-        # address see that it already bounced instead of pitching it again.
-        pitch_ledger.mark_status(
-            recipient.get("email", ""), "bounced", state=state
-        )
-        outreach._add_event(
-            state, campaign, recipient, "bounced", f"Bounced: {reason}", now
-        )
-        return "bounced"
-
-    recipient = _match_by_threading(recipients, message) or _match_by_sender_fallback(
-        recipients, message
-    )
-    if not recipient:
-        return "unrelated"
-
-    received_at = str(message.get("received_at") or "").strip() or now_iso
-    recipient["reply_message_id"] = str(message.get("message_id") or "").strip()
-    recipient["reply_snippet"] = _collapse(str(message.get("body_snippet") or ""))
-    recipient["updated_at"] = now_iso
-    campaign = outreach._find(state["campaigns"], recipient.get("campaign_id", ""))
-
-    if message.get("is_auto_reply"):
-        # An out-of-office reply is not a real reply: record it for visibility
-        # but leave status and the follow-up schedule alone.
-        recipient["reply_kind"] = "auto_reply"
-        outreach._add_event(
-            state,
-            campaign,
-            recipient,
-            "auto_reply",
-            f"Auto-reply: {message.get('subject') or ''}",
-            now,
-        )
-        return "auto_reply"
-
-    recipient["reply_kind"] = "human"
-    recipient["replied_at"] = received_at
-    recipient["status"] = outreach.REPLIED_STATUS
-    recipient["sequence_complete"] = True
-    recipient["next_followup_at"] = None
-    recipient["sequence_stop_reason"] = "Follow-up sequence stopped: reply detected."
-    pitch_ledger.mark_status(recipient.get("email", ""), "replied", state=state)
-    outreach._add_event(
-        state,
-        campaign,
-        recipient,
-        "replied",
-        f"Replied: {message.get('subject') or ''}",
-        now,
-    )
-    return "replied"
+    return reply_processor.apply_message(state, sender, recipients, message, now)
 
 
 def _apply_messages(sender_id: str, messages: list[dict]) -> dict[str, int]:
-    now = outreach._now()
-
-    def mutator(state: dict[str, Any]) -> dict[str, int]:
-        counts = {
-            "processed": 0,
-            "replied": 0,
-            "auto_reply": 0,
-            "bounced": 0,
-            "unrelated": 0,
-            "duplicates": 0,
-            "errors": 0,
-        }
-        sender = outreach._find(state["senders"], sender_id)
-        if not sender:
-            return counts
-        processed = [
-            str(item) for item in (sender.get("imap_processed_ids") or [])
-        ]
-        processed_set = set(processed)
-        highest_uid = int(sender.get("last_imap_uid") or 0)
-        recipients = _recipients_for_sender(state, sender)
-
-        for message in messages:
-            uid = int(message.get("uid") or 0)
-            highest_uid = max(highest_uid, uid)
-            message_id = str(message.get("message_id") or "").strip()
-            if not message_id:
-                message_id = f"<imap-uid-{uid}>"
-            if message_id in processed_set:
-                counts["duplicates"] += 1
-                continue
-            processed.append(message_id)
-            processed_set.add(message_id)
-            counts["processed"] += 1
-            try:
-                outcome = _apply_message(state, sender, recipients, message, now)
-            except Exception:
-                logger.exception(
-                    "Could not process IMAP message %s for sender %s",
-                    message_id,
-                    sender_id,
-                )
-                counts["errors"] += 1
-                continue
-            if outcome in counts:
-                counts[outcome] += 1
-
-        sender["imap_processed_ids"] = processed[-outreach.MAX_IMAP_PROCESSED_IDS:]
-        sender["last_imap_uid"] = highest_uid or None
-        sender["last_imap_checked_at"] = outreach._iso(now)
-        sender["last_imap_error"] = None
-        sender["last_imap_error_kind"] = None
-        return counts
-
-    return outreach._mutate(mutator)
+    return reply_processor.apply_messages(sender_id, messages, source="imap")
 
 
 def _record_error(sender_id: str, message: str, kind: str) -> None:
@@ -505,11 +340,19 @@ def _record_error(sender_id: str, message: str, kind: str) -> None:
     outreach._mutate(mutator)
 
 
-def _poll_sender(sender: dict[str, Any]) -> dict[str, int]:
+# ---------------------------------------------------------------------------
+# Polling & IDLE callbacks
+# ---------------------------------------------------------------------------
+
+
+def _poll_sender(
+    sender: dict[str, Any], *, folder: str = "INBOX", source: str = "imap"
+) -> dict[str, int]:
     sender_id = str(sender.get("id") or sender.get("email") or "")
     try:
         account = outreach.decrypt_sender_account(dict(sender))
-        messages = fetch_messages(account, sender.get("last_imap_uid"))
+        since_uid = sender.get("last_imap_uid") if folder == "INBOX" else None
+        messages = _fetch_messages_for_folder(account, since_uid, folder=folder)
     except ImapAuthError as error:
         text = _error_text(error)
         _record_error(sender_id, text, "auth")
@@ -535,32 +378,207 @@ def _poll_sender(sender: dict[str, Any]) -> dict[str, int]:
         return {"processed": 0, "errors": 1}
 
     try:
-        return _apply_messages(sender_id, messages)
+        if source == "imap" and folder == "INBOX":
+            return _apply_messages(sender_id, messages)
+        return reply_processor.apply_messages(
+            sender_id,
+            messages,
+            source=source,
+            update_imap_status=(folder == "INBOX"),
+        )
     except Exception:  # noqa: BLE001 - state write failure is per-sender
         logger.exception("Could not apply IMAP messages for sender %s", sender_id)
         _record_error(sender_id, "Could not save IMAP reply state.", "protocol")
         return {"processed": 0, "errors": 1}
 
 
-def imap_poll_once() -> dict[str, Any]:
-    """Polls every IMAP-enabled sender once and applies replies/bounces."""
+def _load_sender_by_id(sender_id: str) -> dict[str, Any] | None:
+    state = outreach.load_state()
+    return outreach._find(state["senders"], sender_id)
+
+
+def poll_sender_by_id(
+    sender_id: str, folder: str = "INBOX", *, source: str = "imap_idle"
+) -> dict[str, int]:
+    """Thread-safe single-sender fetch & process invoked by IMAP IDLE push."""
+    sender = _load_sender_by_id(sender_id)
+    if not sender or not sender.get("imap_enabled"):
+        return {"processed": 0, "errors": 0, "skipped": 1}
+    lock = _lock_for(sender_id)
+    if not lock.acquire(blocking=False):
+        return {"processed": 0, "errors": 0, "skipped": 1}
+    try:
+        return _poll_sender(sender, folder=folder, source=source)
+    finally:
+        lock.release()
+
+
+_idle_manager = ImapIdleManager(
+    on_new_mail=lambda sender_id, folder: poll_sender_by_id(
+        sender_id, folder=folder, source="imap_idle"
+    ),
+    sender_loader=_load_sender_by_id,
+)
+
+
+def is_idle_active(sender_id: str) -> bool:
+    return _idle_manager.is_active(sender_id)
+
+
+def poll_interval_for_sender(
+    sender: dict[str, Any], now: datetime | None = None
+) -> int:
+    """Adaptive safety-net polling interval (Part C).
+
+    - Gmail with active push watch -> 10-15 min (default 720s).
+    - IMAP with active IDLE -> ~3 min (default 180s).
+    - Push/IDLE unavailable or failed -> 1-5 min fallback (default 120s).
+    """
+    moment = now or outreach._now()
+    provider = str(sender.get("provider") or "").strip().lower()
+    sender_id = str(sender.get("id") or sender.get("email") or "")
+    if provider == "gmail":
+        if gmail_watcher.is_push_active(sender, moment):
+            return config.REPLY_POLL_GMAIL_ACTIVE_SECONDS
+        return config.REPLY_POLL_FALLBACK_SECONDS
+    if is_idle_active(sender_id):
+        return config.REPLY_POLL_IMAP_ACTIVE_SECONDS
+    return config.REPLY_POLL_FALLBACK_SECONDS
+
+
+def should_poll_sender(
+    sender: dict[str, Any], now: datetime | None = None
+) -> bool:
+    """True when the sender's safety-net poll interval has elapsed."""
+    moment = now or outreach._now()
+    interval = poll_interval_for_sender(sender, moment)
+    last_checked = outreach._parse_dt(sender.get("last_imap_checked_at"))
+    if last_checked is None:
+        return True
+    return (moment - last_checked).total_seconds() >= interval
+
+
+def poll_due_senders(*, force: bool = False) -> dict[str, Any]:
+    """Runs the always-on polling safety net for senders due for a check."""
     outreach._assert_queue_backend()
     state = outreach.load_state()
-    senders = [sender for sender in state["senders"] if sender.get("imap_enabled")]
+    now = outreach._now()
+    senders = [
+        sender
+        for sender in state["senders"]
+        if sender.get("imap_enabled") or sender.get("gmail_push_enabled")
+    ]
     results: dict[str, dict[str, int]] = {}
     for sender in senders:
         sender_id = str(sender.get("id") or sender.get("email") or "")
+        if not force and not should_poll_sender(sender, now):
+            continue
         lock = _lock_for(sender_id)
         if not lock.acquire(blocking=False):
             results[sender_id] = {"processed": 0, "errors": 1, "skipped": 1}
             continue
         try:
+            # For Gmail senders with an active watch + history cursor, run the
+            # same history sync first so missed Pub/Sub pushes are caught.
+            provider = str(sender.get("provider") or "").strip().lower()
+            if (
+                provider == "gmail"
+                and gmail_watcher.is_gmail_push_eligible(sender)
+                and sender.get("gmail_history_id")
+            ):
+                gmail_res = gmail_watcher.sync_history(sender)
+                if not sender.get("imap_enabled"):
+                    results[sender_id] = gmail_res
+                    continue
+                imap_res = _poll_sender(sender, source="imap_poll")
+                results[sender_id] = {
+                    "processed": int(gmail_res.get("processed", 0))
+                    + int(imap_res.get("processed", 0)),
+                    "errors": int(gmail_res.get("errors", 0))
+                    + int(imap_res.get("errors", 0)),
+                }
+                continue
             results[sender_id] = _poll_sender(sender)
         finally:
             lock.release()
     return {
         "senders": results,
         "processed": sum(result.get("processed", 0) for result in results.values()),
+    }
+
+
+def imap_poll_once() -> dict[str, Any]:
+    """Polls every IMAP-enabled sender once and applies replies/bounces."""
+    return poll_due_senders(force=True)
+
+
+def start_watchers(senders: list[dict[str, Any]] | None = None) -> None:
+    """Starts Gmail watch scheduler (Part A) and IMAP IDLE manager (Part B)."""
+    if senders is None:
+        try:
+            senders = outreach.load_state()["senders"]
+        except Exception:
+            logger.exception("Could not load senders to start reply watchers")
+            senders = []
+    try:
+        gmail_watcher.start_scheduler()
+    except Exception:
+        logger.exception("Failed to start Gmail watch scheduler")
+    try:
+        _idle_manager.reconcile(senders)
+    except Exception:
+        logger.exception("Failed to start IMAP IDLE manager")
+
+
+def reconcile_watchers() -> None:
+    """Reconciles running IDLE watchers with current sender configuration."""
+    try:
+        senders = outreach.load_state()["senders"]
+        _idle_manager.reconcile(senders)
+    except Exception:
+        logger.exception("Failed to reconcile reply watchers")
+
+
+def stop_watchers() -> None:
+    """Stops Gmail watch scheduler and all IMAP IDLE threads cleanly."""
+    gmail_watcher.stop_scheduler()
+    _idle_manager.stop_all()
+
+
+def watchers_status() -> dict[str, Any]:
+    """Returns live push/IDLE/polling-cadence diagnostics for every sender."""
+    now = outreach._now()
+    state = outreach.load_state()
+    sender_statuses: list[dict[str, Any]] = []
+    for sender in state["senders"]:
+        sender_id = str(sender.get("id") or "")
+        provider = str(sender.get("provider") or "").strip().lower()
+        gmail_active = gmail_watcher.is_push_active(sender, now)
+        idle_active = is_idle_active(sender_id)
+        mode = (
+            "gmail_push"
+            if gmail_active
+            else ("imap_idle" if idle_active else "polling_fallback")
+        )
+        sender_statuses.append(
+            {
+                "sender_id": sender_id,
+                "email": sender.get("email", ""),
+                "provider": provider,
+                "mode": mode,
+                "poll_interval_seconds": poll_interval_for_sender(sender, now),
+                "gmail_watch_status": sender.get("gmail_watch_status"),
+                "gmail_watch_expiration": sender.get("gmail_watch_expiration"),
+                "gmail_history_id": sender.get("gmail_history_id"),
+                "gmail_last_error": sender.get("gmail_last_error"),
+                "imap_idle_active": idle_active,
+                "last_imap_checked_at": sender.get("last_imap_checked_at"),
+                "last_imap_error": sender.get("last_imap_error"),
+            }
+        )
+    return {
+        "senders": sender_statuses,
+        "idle": _idle_manager.snapshot(),
     }
 
 
