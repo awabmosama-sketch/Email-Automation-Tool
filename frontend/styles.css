@@ -72,18 +72,20 @@ body::before {
 .req::after {
   content: "Required field";
   padding: 4px 7px;
+  border: 1px solid var(--line-strong);
   border-radius: 6px;
-  background: var(--ink);
-  color: #fff;
+  background: #2a3038;
+  color: var(--ink);
   font: 500 10px var(--mono);
   letter-spacing: 0.02em;
   white-space: nowrap;
+  box-shadow: none;
 }
 .req::before {
   content: "";
   bottom: calc(100% + 2px);
   border: 4px solid transparent;
-  border-top-color: var(--ink);
+  border-top-color: #2a3038;
 }
 .req:hover::before,
 .req:hover::after {
@@ -605,7 +607,7 @@ input:focus, textarea:focus, select:focus {
   font-size: 23px;
   line-height: 1;
 }
-.confirm-icon.warn { border-color: #fde68a; background: var(--amber-soft); color: var(--amber); }
+.confirm-icon.warn { border-color: var(--warn-line); background: var(--warn-soft); color: var(--warn-text); }
 .confirm-card h3 { margin: 0 0 8px; font-size: 19px; letter-spacing: -0.03em; }
 .confirm-message { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.55; white-space: pre-line; }
 .confirm-actions { justify-content: center; margin-top: 22px; padding-top: 0; border-top: 0; }
@@ -791,24 +793,26 @@ body::before { display: none; }
 .mail-settings > summary,
 .contact-actions > summary {
   display: inline-flex;
-  min-height: 38px;
+  min-height: 34px;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding: 0 13px;
+  padding: 7px 11px;
   border: 1px solid var(--line);
   border-radius: 8px;
   color: var(--ink);
   background: var(--white);
-  font-size: 13px;
+  font-size: 11.5px;
   font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
   list-style: none;
   cursor: pointer;
 }
 .mail-settings > summary::-webkit-details-marker,
 .contact-actions > summary::-webkit-details-marker { display: none; }
 .mail-settings > summary::after,
-.contact-actions > summary::after { content: "+"; color: var(--muted); font-size: 16px; line-height: 1; }
+.contact-actions > summary::after { content: "+"; color: var(--muted); font-size: 14px; line-height: 1; }
 .mail-settings[open] > summary::after,
 .contact-actions[open] > summary::after { content: "−"; }
 .mail-settings-panel {
@@ -932,6 +936,7 @@ label textarea { margin-top: 7px; }
   font-family: var(--display);
   transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
+.btn-sm { min-height: 34px; }
 .btn:hover:not(:disabled),
 .btn:active:not(:disabled) { transform: none; }
 .btn-primary {
