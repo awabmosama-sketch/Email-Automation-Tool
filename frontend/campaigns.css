@@ -46,7 +46,10 @@
 
 /* ---------- Tabs / toolbar ---------- */
 .console-tabs {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: nowrap;
+  max-width: 100%;
+  overflow-x: auto;
   gap: 4px;
   padding: 4px;
   border: 1px solid var(--line);
@@ -55,6 +58,8 @@
   margin-bottom: 20px;
 }
 .console-tabs .tab {
+  flex: 0 0 auto;
+  white-space: nowrap;
   border: 0;
   background: transparent;
   padding: 8px 16px;
@@ -66,8 +71,7 @@
 .console-tabs .tab:hover { color: var(--ink); }
 .console-tabs .tab.active {
   background: var(--white);
-  color: var(--green);
-  
+  color: var(--accent-text);
 }
 
 .console-toolbar {
