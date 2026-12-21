@@ -1178,6 +1178,8 @@ body .quick-actions-more[open] > .btn { margin-top: 8px; }
   white-space: normal;
   box-shadow: none;
 }
+.help-tip-panel.flip-right { left: auto; right: 0; }
+.help-tip-panel.open-up { top: auto; bottom: calc(100% + 8px); }
 .help-tip-panel p { margin: 0 0 8px; }
 .help-tip-panel p:last-child { margin-bottom: 0; }
 .help-tip-panel strong { color: var(--ink); font-weight: 600; }

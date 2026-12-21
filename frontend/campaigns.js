@@ -849,12 +849,17 @@ function renderCatchupHealth(enabled, tick) {
   }
 }
 
+function replyTrackingHealth() {
+  const tracked = (state.senders || []).filter((sender) => sender.imap_enabled);
+  const broken = tracked.filter((sender) => sender.last_imap_error);
+  return { tracked, broken };
+}
+
 function renderSystemHealth(data) {
   const workerActive = Boolean(data.queue_worker);
   setHealthChip("health-worker", workerActive ? "ok" : "warn", workerActive ? "Active" : "Idle");
 
-  const tracked = (state.senders || []).filter((sender) => sender.imap_enabled);
-  const broken = tracked.filter((sender) => sender.last_imap_error);
+  const { tracked, broken } = replyTrackingHealth();
   let imapState = "unknown";
   let imapLabel = "Not configured";
   if (tracked.length) {
@@ -876,6 +881,9 @@ function renderSystemHealth(data) {
     const degraded = (workerActive ? 0 : 1) + (broken.length ? 1 : 0);
     health.textContent = degraded ? "Needs attention" : tracked.length ? "Working" : "Ready";
   }
+  if (featureAvailability.health || featureAvailability.replies) {
+    renderFeatureAvailability();
+  }
 }
 
 const featureAvailability = { health: null, replies: null };
@@ -890,6 +898,12 @@ function renderFeatureAvailability() {
   const health = featureAvailability.health;
   const replies = featureAvailability.replies;
   const senders = (replies && replies.senders) || [];
+  const { tracked, broken } = replyTrackingHealth();
+  const anyTracked = tracked.length > 0;
+  const gmailTracked = tracked.filter(
+    (sender) => String(sender.provider || "").trim().toLowerCase() === "gmail"
+  );
+  const gmailBroken = gmailTracked.filter((sender) => sender.last_imap_error);
   const rows = [];
 
   if (!health && !replies) {
@@ -906,14 +920,21 @@ function renderFeatureAvailability() {
       health && health.gmail_push_enabled && health.gmail_pubsub_topic_configured
     );
     if (!pushConfigured) {
-      rows.push(
-        availabilityRow(
-          "Gmail push",
-          "warn",
-          "Not configured",
-          "Gmail push is off on the server (GMAIL_PUSH_ENABLED or GMAIL_PUBSUB_TOPIC is not set). Gmail replies are still checked by polling."
-        )
-      );
+      const pushOff =
+        "Gmail push is off on the server (GMAIL_PUSH_ENABLED or GMAIL_PUBSUB_TOPIC is not set).";
+      let reason;
+      if (!anyTracked) {
+        reason = `${pushOff} No account has reply tracking turned on, so replies are not being checked. Turn on reply tracking in Email accounts → Reply tracking.`;
+      } else if (gmailBroken.length) {
+        reason = `${pushOff} Polling is failing for ${gmailBroken.length} Gmail account${
+          gmailBroken.length === 1 ? "" : "s"
+        }, so Gmail replies are NOT being checked. Fix it in Email accounts → Reply tracking.`;
+      } else if (gmailTracked.length) {
+        reason = `${pushOff} Gmail replies are still checked by polling.`;
+      } else {
+        reason = `${pushOff} No Gmail account has reply tracking turned on, so Gmail replies are not checked.`;
+      }
+      rows.push(availabilityRow("Gmail push", "warn", "Not configured", reason));
     } else {
       const active = senders.filter((sender) => sender.mode === "gmail_push");
       const gmailAccounts = senders.filter((sender) => sender.provider === "gmail");
@@ -928,23 +949,35 @@ function renderFeatureAvailability() {
           )
         );
       } else if (failed) {
+        const failedTracked = tracked.find((sender) => sender.email === failed.email);
+        const failedError = failedTracked && failedTracked.last_imap_error;
         rows.push(
           availabilityRow(
             "Gmail push",
             "warn",
             "Watch failed",
-            `The Gmail watch could not start: ${failed.gmail_last_error}. Replies fall back to polling.`
+            failedError
+              ? `The Gmail watch could not start: ${failed.gmail_last_error}. Polling is also failing, so replies are NOT being checked: ${failedError}.`
+              : `The Gmail watch could not start: ${failed.gmail_last_error}. Replies fall back to polling.`
           )
         );
       } else if (gmailAccounts.length) {
-        rows.push(
-          availabilityRow(
-            "Gmail push",
-            "warn",
-            "No active watch",
-            "No Gmail watch is active yet. Turn on reply tracking for the Gmail account in Email accounts → Reply tracking, then reopen the dashboard. Replies fall back to polling."
-          )
-        );
+        let reason;
+        if (!anyTracked) {
+          reason =
+            "No Gmail watch is active yet. Turn on reply tracking for the Gmail account in Email accounts → Reply tracking, then reopen the dashboard.";
+        } else if (broken.length) {
+          reason = `Polling is failing, so replies are NOT being checked: ${
+            broken[0].last_imap_error || "unknown error"
+          }. Fix it in Email accounts → Reply tracking, then reopen the dashboard.`;
+        } else if (gmailTracked.length) {
+          reason =
+            "No Gmail watch is active yet. Turn on reply tracking for the Gmail account in Email accounts → Reply tracking, then reopen the dashboard. Replies fall back to polling.";
+        } else {
+          reason =
+            "No Gmail account has reply tracking turned on, so Gmail replies are not checked.";
+        }
+        rows.push(availabilityRow("Gmail push", "warn", "No active watch", reason));
       } else {
         rows.push(
           availabilityRow(
@@ -958,7 +991,27 @@ function renderFeatureAvailability() {
     }
 
     const idleActive = senders.filter((sender) => sender.mode === "imap_idle");
-    if (idleActive.length) {
+    if (broken.length) {
+      const first = broken[0];
+      const count = broken.length;
+      const others = idleActive.length
+        ? ` ${idleActive.length} account${idleActive.length === 1 ? "" : "s"} still use${
+            idleActive.length === 1 ? "s" : ""
+          } IMAP IDLE.`
+        : "";
+      rows.push(
+        availabilityRow(
+          "IMAP IDLE",
+          "bad",
+          `Polling failing (${count})`,
+          `Polling is failing${first.email ? ` for ${first.email}` : ""}${
+            count > 1 ? ` and ${count - 1} more` : ""
+          }, so replies are NOT being checked: ${
+            first.last_imap_error || "unknown error"
+          }. Open Email accounts → Reply tracking to fix it, then click Refresh.${others}`
+        )
+      );
+    } else if (idleActive.length) {
       rows.push(
         availabilityRow(
           "IMAP IDLE",
@@ -967,7 +1020,7 @@ function renderFeatureAvailability() {
           "Non-Gmail accounts get replies as soon as they arrive."
         )
       );
-    } else if (!senders.length) {
+    } else if (!senders.length && !anyTracked) {
       rows.push(
         availabilityRow(
           "IMAP IDLE",
@@ -983,9 +1036,6 @@ function renderFeatureAvailability() {
       const shortest = intervals.length
         ? Math.max(1, Math.round(Math.min(...intervals) / 60))
         : null;
-      const tracked = senders.some(
-        (sender) => sender.last_imap_checked_at || sender.last_imap_error || sender.gmail_watch_status
-      );
       rows.push(
         availabilityRow(
           "IMAP IDLE",
@@ -993,7 +1043,7 @@ function renderFeatureAvailability() {
           "Using polling",
           `IMAP IDLE is not active. It needs a long-running server; on serverless hosting replies are checked by polling${
             shortest ? ` about every ${shortest} min` : ""
-          }.${tracked ? "" : " Turn on reply tracking in Email accounts → Reply tracking."}`
+          }.${anyTracked ? "" : " Turn on reply tracking in Email accounts → Reply tracking."}`
         )
       );
     }
@@ -1032,6 +1082,52 @@ async function loadFeatureAvailability() {
   featureAvailability.replies = repliesResult.status === "fulfilled" ? repliesResult.value : null;
   renderFeatureAvailability();
 }
+
+/* ---------- Help popover positioning ---------- */
+function positionHelpTip(details) {
+  const panel = details && details.querySelector(".help-tip-panel");
+  const summary = details && details.querySelector("summary");
+  if (!panel || !summary) return;
+  panel.classList.remove("flip-right", "open-up");
+  panel.style.removeProperty("left");
+  panel.style.removeProperty("right");
+  const margin = 12;
+  const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
+  const viewportHeight = window.innerHeight;
+  const summaryRect = summary.getBoundingClientRect();
+  const panelRect = panel.getBoundingClientRect();
+  if (panelRect.right > viewportWidth - margin) {
+    panel.classList.add("flip-right");
+    const flippedRect = panel.getBoundingClientRect();
+    if (flippedRect.left < margin) {
+      panel.style.right = "auto";
+      panel.style.left = `${Math.round(margin - summaryRect.left)}px`;
+    }
+  } else if (panelRect.left < margin) {
+    panel.style.left = `${Math.round(margin - summaryRect.left)}px`;
+  }
+  const settledRect = panel.getBoundingClientRect();
+  if (settledRect.bottom > viewportHeight - margin) {
+    const spaceAbove = summaryRect.top - margin;
+    const spaceBelow = viewportHeight - summaryRect.bottom - margin;
+    if (spaceAbove >= settledRect.height + 8 || spaceAbove > spaceBelow) {
+      panel.classList.add("open-up");
+    }
+  }
+}
+
+document.addEventListener(
+  "toggle",
+  (event) => {
+    const details = event.target;
+    if (!details || !details.classList || !details.classList.contains("help-tip")) return;
+    if (details.open) positionHelpTip(details);
+  },
+  true
+);
+window.addEventListener("resize", () => {
+  document.querySelectorAll(".help-tip[open]").forEach(positionHelpTip);
+});
 
 function renderOverview(data) {
   const totals = data.totals || {};
@@ -1121,9 +1217,7 @@ function renderCampaigns() {
               <button type="button" class="btn btn-primary btn-sm" data-act="details" data-id="${esc(campaign.id)}">View details</button>
             </div>
           </div>
-          <div class="campaign-progress" role="img" aria-label="${percent}% sent">
-            <span style="width: ${percent}%"></span>
-          </div>
+          <progress class="campaign-progress" max="100" value="${percent}" aria-label="${percent}% sent">${percent}%</progress>
           <div class="entity-meta">
             <span>${esc(limits)}</span>
             <span>Window <b>${String(campaign.work_start_hour ?? 9).padStart(2, "0")}:00–${String(
@@ -1452,13 +1546,13 @@ function renderSheetPreview(result) {
         <span class="meta-value muted">${esc(requestUrl)}</span>
       </span>` : ""}
     </div>
-    <div class="preview-meta" style="justify-content:space-between; align-items:center;">
+    <div class="preview-meta preview-meta-split preview-meta-center">
       <span class="meta-row">
         <span class="meta-label">Field mapping</span>
       </span>
-      <span class="field-indicator" style="gap:10px;">${indicatorHtml}</span>
+      <span class="field-indicator">${indicatorHtml}</span>
     </div>
-    <div class="preview-meta" style="justify-content:space-between;">
+    <div class="preview-meta preview-meta-split">
       <span class="meta-row">
         <span class="meta-label">Header row</span>
         <span class="meta-value">${esc(headers.join(", ") || "—")}</span>
