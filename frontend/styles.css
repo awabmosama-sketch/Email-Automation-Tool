@@ -248,7 +248,7 @@ h1 { margin: 0; font-size: clamp(38px, 5vw, 58px); line-height: 0.98; letter-spa
   transition: background 0.15s ease, border-color 0.15s ease;
 }
 .contact:hover { background: var(--green-soft); }
-.contact.selected { background: var(--green-soft); border-color: rgba(156, 199, 183, 0.35); }
+.contact.selected { background: var(--green-soft); border-color: rgba(185, 163, 230, 0.35); }
 .contact-body { min-width: 0; }
 .contact-name { display: block; font-size: 14px; font-weight: 600; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .contact-meta { display: block; margin-top: 2px; color: var(--muted); font: 10.5px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -503,7 +503,7 @@ input:focus, textarea:focus, select:focus {
   text-transform: uppercase;
   white-space: nowrap;
 }
-.spam-low { background: var(--green-soft); border-color: rgba(156, 199, 183, 0.3); color: var(--green); }
+.spam-low { background: var(--ok-soft); border-color: var(--ok-line); color: var(--ok-text); }
 .spam-med { background: var(--amber-soft); border-color: rgba(217, 183, 122, 0.3); color: var(--amber); }
 .spam-high { background: var(--red-soft); border-color: rgba(224, 154, 154, 0.3); color: var(--red); }
 
@@ -552,7 +552,7 @@ input:focus, textarea:focus, select:focus {
 .dns-row-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .dns-row-head strong { font: 600 12px var(--mono); letter-spacing: 0.08em; }
 .dns-badge { padding: 4px 9px; border-radius: 999px; border: 1px solid transparent; font: 600 9.5px var(--mono); letter-spacing: 0.05em; text-transform: uppercase; }
-.dns-badge.pass { background: var(--green-soft); border-color: rgba(156, 199, 183, 0.3); color: var(--green); }
+.dns-badge.pass { background: var(--ok-soft); border-color: var(--ok-line); color: var(--ok-text); }
 .dns-badge.missing { background: var(--amber-soft); border-color: rgba(217, 183, 122, 0.3); color: var(--amber); }
 .dns-badge.error { background: var(--red-soft); border-color: rgba(224, 154, 154, 0.3); color: var(--red); }
 .dns-detail { margin: 7px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
@@ -679,7 +679,7 @@ input:focus, textarea:focus, select:focus {
 }
 
 /* ---------- Global page navigation ---------- */
-.topnav { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
+.topnav { display: flex; align-items: center; gap: 2px; flex-wrap: nowrap; min-width: 0; }
 .topnav a {
   padding: 7px 10px;
   border-radius: 8px;
@@ -723,16 +723,16 @@ input:focus, textarea:focus, select:focus {
   --line-strong: #363c44;
   --paper: #0f1216;
   --white: #161a20;
-  --green: #3f7d67;
-  --green-dark: #356a58;
-  --green-soft: #1a2a24;
+  --green: #7a5cc4;
+  --green-dark: #684cae;
+  --green-soft: #221d31;
   --coral: #c98a6b;
   --coral-dark: #b77857;
   --red: #d98d8d;
   --red-soft: #2a1c1e;
   --amber: #d4ae6f;
   --amber-soft: #2b2418;
-  --accent-text: #9cc7b7;
+  --accent-text: #b9a3e6;
   --ok-text: #8fc2ad;
   --ok-soft: #172a23;
   --ok-line: #2c4a3d;
@@ -1044,10 +1044,11 @@ textarea:focus-visible {
   outline-offset: 2px;
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 1200px) {
   .page { padding: 20px 24px 36px; }
   .topbar { flex-wrap: wrap; }
-  .topnav { order: 3; width: 100%; }
+  .topnav { order: 3; width: 100%; overflow-x: auto; flex-wrap: nowrap; padding-bottom: 3px; }
+  .topnav a { flex: 0 0 auto; }
   .topbar-actions { margin-left: auto; }
   .layout { grid-template-columns: minmax(0, 1fr); }
   .sidebar { position: static; max-height: none; }
@@ -1071,8 +1072,8 @@ textarea:focus-visible {
 }
 
 body .console-tabs .tab.active {
-  color: var(--ink);
-  background: #1e242b;
+  color: var(--accent-text);
+  background: #221d31;
   box-shadow: none;
 }
 .status-dot,
