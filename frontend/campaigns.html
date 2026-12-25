@@ -9,7 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
   <link rel="icon" type="image/svg+xml" href="/frontend/favicon.svg?v=20261221-purple">
   <link rel="stylesheet" href="/frontend/styles.css?v=20261221-popover-csp-fix">
-  <link rel="stylesheet" href="/frontend/campaigns.css?v=20261225-advanced-sections">
+  <link rel="stylesheet" href="/frontend/campaigns.css?v=20261226-stage2-tabs">
 </head>
 <body>
   <div class="page console-page">
@@ -55,16 +55,25 @@
       </div>
     </section>
 
-    <!-- TOP-LEVEL NAV (5 pages) -->
-    <nav class="console-tabs" role="tablist" aria-label="Console pages">
-      <button type="button" class="tab active" data-page="dashboard" role="tab" aria-selected="true">Dashboard</button>
-      <button type="button" class="tab" data-page="campaigns" role="tab" aria-selected="false">Campaigns</button>
-      <button type="button" class="tab" data-page="contacts" role="tab" aria-selected="false">Contacts</button>
-      <button type="button" class="tab" data-page="senders" role="tab" aria-selected="false">Email accounts</button>
-      <button type="button" class="tab" data-page="templates" role="tab" aria-selected="false">Templates</button>
-      <button type="button" class="tab" data-page="settings" role="tab" aria-selected="false">Settings</button>
-      <button type="button" class="tab" data-page="whats-new" role="tab" aria-selected="false">What's new</button>
+    <!-- TOP-LEVEL NAV (4 tabs; each groups existing pages, see GROUPS in campaigns.js) -->
+    <nav class="console-tabs" role="tablist" aria-label="Console sections">
+      <button type="button" class="tab active" data-group="dashboard" role="tab" aria-selected="true">Dashboard</button>
+      <button type="button" class="tab" data-group="campaigns" role="tab" aria-selected="false">Campaigns</button>
+      <button type="button" class="tab" data-group="people" role="tab" aria-selected="false">Contacts &amp; accounts</button>
+      <button type="button" class="tab" data-group="settings" role="tab" aria-selected="false">Settings</button>
     </nav>
+    <div class="view-switch hidden" data-switch="campaigns" role="group" aria-label="Campaign views">
+      <button type="button" class="switch-btn" data-page="campaigns">Campaigns</button>
+      <button type="button" class="switch-btn" data-page="templates">Templates &amp; brands</button>
+    </div>
+    <div class="view-switch hidden" data-switch="people" role="group" aria-label="Contacts and accounts views">
+      <button type="button" class="switch-btn" data-page="contacts">Contacts</button>
+      <button type="button" class="switch-btn" data-page="senders">Email accounts</button>
+    </div>
+    <div class="view-switch hidden" data-switch="settings" role="group" aria-label="Settings views">
+      <button type="button" class="switch-btn" data-page="settings">Settings</button>
+      <button type="button" class="switch-btn" data-page="whats-new">Guides</button>
+    </div>
 
     <div id="console-notice" class="notice hidden" role="status" aria-live="polite"></div>
 
@@ -1192,6 +1201,6 @@
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   <!-- Bump ?v= when campaigns.js changes; a build-time hash would remove this manual step. -->
-  <script src="/frontend/campaigns.js?v=20261225-advanced-sections"></script>
+  <script src="/frontend/campaigns.js?v=20261226-stage2-tabs"></script>
 </body>
 </html>

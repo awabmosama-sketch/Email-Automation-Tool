@@ -57,6 +57,16 @@ const SENDER_DEFAULTS = {
   },
 };
 
+// Four top tabs group the nine pages. Panel ids (page-<name>) and ?page= deep links are unchanged.
+const GROUPS = {
+  dashboard: { pages: ["dashboard"], home: "dashboard" },
+  campaigns: { pages: ["campaigns", "campaign-detail", "templates"], home: "campaigns" },
+  people: { pages: ["contacts", "senders", "sender-detail"], home: "contacts" },
+  settings: { pages: ["settings", "whats-new"], home: "settings" },
+};
+const DETAIL_LIST_PAGE = { "campaign-detail": "campaigns", "sender-detail": "senders" };
+const lastView = {};
+
 const state = {
   campaigns: [],
   templates: [],
@@ -3019,18 +3029,33 @@ document.addEventListener("visibilitychange", () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* Page swap (6 top-level pages)                                      */
+/* Page swap (4 tabs, 9 pages)                                        */
 /* ------------------------------------------------------------------ */
 
+function groupOf(page) {
+  return Object.keys(GROUPS).find((name) => GROUPS[name].pages.includes(page)) || "dashboard";
+}
+
 function showPage(page) {
-  const navPage = page === "campaign-detail" ? "campaigns" : page === "sender-detail" ? "senders" : page;
+  if (!document.getElementById(`page-${page}`)) page = "dashboard";
+  const group = groupOf(page);
+  const listPage = DETAIL_LIST_PAGE[page] || page;
+  lastView[group] = listPage;
   document.querySelectorAll(".tab-panel").forEach((panel) => {
     panel.classList.toggle("hidden", panel.id !== `page-${page}`);
   });
-  document.querySelectorAll("[data-page]").forEach((item) => {
-    const active = item.dataset.page === navPage;
-    if (item.classList.contains("tab")) item.classList.toggle("active", active);
-    item.setAttribute("aria-selected", String(active));
+  document.querySelectorAll(".console-tabs .tab").forEach((tab) => {
+    const active = tab.dataset.group === group;
+    tab.classList.toggle("active", active);
+    tab.setAttribute("aria-selected", String(active));
+  });
+  document.querySelectorAll(".view-switch").forEach((bar) => {
+    bar.classList.toggle("hidden", bar.dataset.switch !== group || page in DETAIL_LIST_PAGE);
+    bar.querySelectorAll(".switch-btn").forEach((button) => {
+      const active = button.dataset.page === listPage;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", String(active));
+    });
   });
   if (page === "contacts" && state.contactsTotal === null) {
     loadContactsPage(0, { refreshTotal: true }).catch((error) =>
@@ -3041,6 +3066,12 @@ function showPage(page) {
 
 document.querySelectorAll("[data-page]").forEach((button) => {
   button.addEventListener("click", () => showPage(button.dataset.page));
+});
+document.querySelectorAll(".console-tabs .tab").forEach((tab) => {
+  tab.addEventListener("click", () => {
+    const group = tab.dataset.group;
+    showPage(lastView[group] || GROUPS[group].home);
+  });
 });
 
 /* ------------------------------------------------------------------ */
