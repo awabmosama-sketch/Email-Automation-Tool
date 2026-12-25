@@ -51,7 +51,7 @@ def test_ai_personalization_is_not_silently_broken(monkeypatch):
     monkeypatch.setattr(outreach, "_assert_queue_backend", lambda: None)
     monkeypatch.setattr(outreach.database, "is_configured", lambda: False)
     monkeypatch.setattr(outreach, "_record_replied_claim", lambda recipient_id: False)
-    monkeypatch.setattr(outreach, "claim_due", lambda: [claim])
+    monkeypatch.setattr(outreach, "claim_due", lambda **kwargs: [claim])
     monkeypatch.setattr(outreach.suppressions, "is_suppressed", lambda email: False)
     monkeypatch.setattr(outreach, "decrypt_sender_account", lambda sender: dict(sender))
     monkeypatch.setattr(outreach, "finish_send", lambda *args, **kwargs: None)

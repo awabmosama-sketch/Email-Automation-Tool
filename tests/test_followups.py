@@ -461,3 +461,67 @@ def test_reply_during_send_cannot_reactivate_followups(monkeypatch):
     clock["now"] += timedelta(days=4)
     outreach.process_queue(max_sends=1)
     assert len(captured) == 1
+
+
+def test_failed_followup_is_not_requeued_as_a_fresh_pitch(monkeypatch):
+    state = _state(followups=[{"delay_days": 3, "template_id": "tpl_f1"}])
+    state["recipients"] = [
+        _recipient(
+            status="sending",
+            sent_at=_at(days=-3),
+            message_id="<f1@example.com>",
+            thread_references=["<p@example.com>", "<f1@example.com>"],
+            followup_step=1,
+            claimed_at=_at(),
+            subject="Original subject",
+        )
+    ]
+    _wire(monkeypatch, state)
+
+    outreach.finish_send("cmp_1", "rcp_1", "failed", error="smtp down")
+    recipient = state["recipients"][0]
+    assert recipient["status"] == "sent"
+    assert recipient["sequence_complete"] is True
+
+    assert outreach.requeue("cmp_1")["requeued"] == 0
+
+
+def test_claim_due_respects_max_claims(monkeypatch):
+    state = _state()
+    state["recipients"] = [_recipient(status="scheduled", scheduled_at=_at(minutes=-1))]
+    _wire(monkeypatch, state)
+
+    assert outreach.claim_due(max_claims=0) == []
+    assert len(outreach.claim_due(max_claims=1)) == 1
+
+
+def test_followup_keeps_original_sender(monkeypatch):
+    state = _state(followups=[{"delay_days": 3, "template_id": "tpl_f1"}])
+    state["senders"].append(
+        {
+            "id": "snd_2",
+            "email": "other@example.com",
+            "name": "Other",
+            "provider": "smtp",
+            "host": "smtp.example.com",
+            "password": "x",
+            "hourly_limit": 0,
+            "daily_limit": 0,
+        }
+    )
+    state["campaigns"][0]["sender_id"] = "snd_2"
+    state["recipients"] = [
+        _recipient(
+            status="awaiting_followup",
+            sent_at=_at(days=-4),
+            message_id="<p@example.com>",
+            thread_references=["<p@example.com>"],
+            next_followup_at=_at(minutes=-1),
+            subject="Original subject",
+        )
+    ]
+    _wire(monkeypatch, state)
+
+    claim = outreach.claim_due()[0]
+    assert claim["sender"]["id"] == "snd_1"
+    assert state["recipients"][0]["sender_id"] == "snd_1"

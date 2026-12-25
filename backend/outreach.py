@@ -1125,7 +1125,9 @@ def _mark_deduped(
     )
 
 
-def claim_due(per_campaign: int = 1) -> list[dict[str, Any]]:
+def claim_due(
+    per_campaign: int = 1, max_claims: int | None = None
+) -> list[dict[str, Any]]:
     """Atomically claims due recipients and marks them as sending."""
     now = _now()
 
@@ -1137,6 +1139,10 @@ def claim_due(per_campaign: int = 1) -> list[dict[str, Any]]:
             limits["hourly_limit"] - usage["sent_last_hour"],
             limits["daily_limit"] - usage["sent_today"],
         )
+        if max_claims is not None:
+            # Claims beyond what this tick will send would sit in "sending"
+            # (holding a ledger reservation) until they go stale.
+            remaining = min(remaining, max_claims)
         if remaining <= 0:
             return claims
         for campaign in state["campaigns"]:
@@ -1170,7 +1176,17 @@ def claim_due(per_campaign: int = 1) -> list[dict[str, Any]]:
                     continue
                 age = now - claimed_at
                 if age > timedelta(minutes=UNCONFIRMED_CLAIM_MINUTES):
-                    recipient["status"] = "failed"
+                    if int(recipient.get("followup_step") or 0) > 0:
+                        # The pitch was delivered earlier; only the follow-up is
+                        # unconfirmed, so the row must not become retryable.
+                        recipient["status"] = "sent"
+                        recipient["sequence_complete"] = True
+                        recipient["next_followup_at"] = None
+                        recipient["sequence_stop_reason"] = (
+                            "Follow-up send was never confirmed; sequence stopped."
+                        )
+                    else:
+                        recipient["status"] = "failed"
                     recipient["error"] = "unconfirmed"
                     recipient["updated_at"] = _iso(now)
                     _add_event(
@@ -1223,6 +1239,11 @@ def claim_due(per_campaign: int = 1) -> list[dict[str, Any]]:
                     continue
                 step = int(recipient.get("followup_step") or 0)
                 if step >= len(followups):
+                    if recipient.get("status") == "awaiting_followup":
+                        recipient["status"] = "sent"
+                        recipient["sequence_complete"] = True
+                        recipient["next_followup_at"] = None
+                        recipient["updated_at"] = _iso(now)
                     continue
                 next_at = _parse_dt(recipient.get("next_followup_at"))
                 if not next_at or next_at > now:
@@ -1313,9 +1334,10 @@ def claim_due(per_campaign: int = 1) -> list[dict[str, Any]]:
             # campaign's send slot: the next candidate gets its turn instead.
             claimed_here = 0
             guard = 0
+            guard_limit = len(candidates) + per_campaign
             while candidates and len(claims) < remaining and claimed_here < per_campaign:
                 guard += 1
-                if guard > len(candidates) + per_campaign:
+                if guard > guard_limit:
                     break
                 _, recipient, is_followup = candidates.pop(0)
                 if is_followup:
@@ -1342,13 +1364,17 @@ def claim_due(per_campaign: int = 1) -> list[dict[str, Any]]:
                             now,
                         )
                         continue
+                    claim_sender = (
+                        _find(state["senders"], str(recipient.get("sender_id") or ""))
+                        or sender
+                    )
                     previous_message_id = str(recipient.get("message_id") or "")
                     references = [
                         str(item)
                         for item in recipient.get("thread_references") or []
                         if item
                     ]
-                    new_message_id = _message_id_for(sender)
+                    new_message_id = _message_id_for(claim_sender)
                     thread_index = str(
                         recipient.get("thread_index") or ""
                     ) or message_id_store.generate_thread_index()
@@ -1373,6 +1399,7 @@ def claim_due(per_campaign: int = 1) -> list[dict[str, Any]]:
                     in_reply_to = previous_message_id
                     references_header = " ".join(references)
                 else:
+                    claim_sender = sender
                     claim_template = template
                     new_message_id = _message_id_for(sender)
                     thread_index = str(
@@ -1434,7 +1461,7 @@ def claim_due(per_campaign: int = 1) -> list[dict[str, Any]]:
                             continue
 
                 recipient["status"] = "sending"
-                recipient["sender_id"] = sender.get("id", "")
+                recipient["sender_id"] = claim_sender.get("id", "")
                 recipient["claimed_at"] = _iso(now)
                 recipient["attempts"] = int(recipient.get("attempts") or 0) + 1
                 recipient["updated_at"] = _iso(now)
@@ -1446,7 +1473,7 @@ def claim_due(per_campaign: int = 1) -> list[dict[str, Any]]:
                     message_id=new_message_id,
                     recipient_id=str(recipient.get("id") or ""),
                     campaign_id=str(campaign.get("id") or ""),
-                    sender_id=str(sender.get("id") or ""),
+                    sender_id=str(claim_sender.get("id") or ""),
                     email=str(recipient.get("email") or ""),
                     subject=claim_subject,
                     sent_at=_iso(now),
@@ -1457,7 +1484,7 @@ def claim_due(per_campaign: int = 1) -> list[dict[str, Any]]:
                     {
                         "campaign": copy.deepcopy(campaign),
                         "recipient": copy.deepcopy(recipient),
-                        "sender": copy.deepcopy(sender),
+                        "sender": copy.deepcopy(claim_sender),
                         "template": copy.deepcopy(claim_template),
                         "brand": copy.deepcopy(brand),
                         "subject": claim_subject,
@@ -1515,7 +1542,14 @@ def finish_send(
         if not campaign or not recipient:
             return {"ok": False}
         reply_detected = has_replied(recipient)
+        followup_failed = (
+            status == "failed" and int(recipient.get("followup_step") or 0) > 0
+        )
         recipient["status"] = REPLIED_STATUS if reply_detected else status
+        if followup_failed and not reply_detected:
+            # The pitch itself was delivered; "failed" would make requeue()
+            # restart the sequence and pitch the address a second time.
+            recipient["status"] = "sent"
         recipient["updated_at"] = _iso(now)
         recipient["error"] = "" if reply_detected else (error or "")[:500]
         if status in SENT_STATUSES:
@@ -1612,6 +1646,10 @@ def finish_send(
             )
         elif status == "bounced":
             pitch_ledger.mark_status(ledger_email, "bounced", state=state)
+            if initial_send and not recipient.get("sent_at"):
+                pitch_ledger.release_pitch(ledger_email, campaign_id, state=state)
+        elif status == "skipped" and initial_send:
+            pitch_ledger.release_pitch(ledger_email, campaign_id, state=state)
         elif status == "failed" and initial_send:
             pitch_ledger.release_pitch(ledger_email, campaign_id, state=state)
 
@@ -1649,7 +1687,16 @@ def finish_send(
 def process_queue(max_sends: int = 10) -> dict[str, Any]:
     """Sends every due message once. Safe to call from a worker or a cron."""
     _assert_queue_backend()
-    claims = claim_due()
+    if os.getenv("VERCEL") or not config.QUEUE_WORKER_ENABLED:
+        # No resident reply watcher here, so apply pending replies before any
+        # claim; otherwise a follow-up can go to someone who already answered.
+        from . import reply_tracker
+
+        try:
+            reply_tracker.poll_due_senders()
+        except Exception:
+            logger.exception("Reply poll before queue run failed; continuing")
+    claims = claim_due(max_claims=max_sends)
     results: list[dict[str, Any]] = []
     for claim in claims[:max_sends]:
         campaign = claim["campaign"]
@@ -2645,9 +2692,52 @@ def update_campaign(campaign_id: str, payload: dict[str, Any]) -> dict[str, Any]
     return _mutate(mutator)
 
 
+MANUAL_PITCH_CAMPAIGN_ID = "manual"
+
+
+def reserve_manual_pitch(email: str) -> dict[str, Any] | None:
+    """Claims an address for a one-off pitch; returns the holder if already pitched."""
+
+    def mutator(state: dict[str, Any]) -> dict[str, Any] | None:
+        won, existing = pitch_ledger.reserve_pitch(
+            email,
+            MANUAL_PITCH_CAMPAIGN_ID,
+            "Manual pitch",
+            "",
+            state=state,
+        )
+        return None if won else (existing or {"campaign_name": "another campaign"})
+
+    return _mutate(mutator)
+
+
+def settle_manual_pitch(email: str, sent: bool) -> None:
+    def mutator(state: dict[str, Any]) -> None:
+        if sent:
+            pitch_ledger.record_pitch(
+                email,
+                MANUAL_PITCH_CAMPAIGN_ID,
+                "Manual pitch",
+                "",
+                _iso(_now()),
+                state=state,
+            )
+        else:
+            pitch_ledger.release_pitch(email, MANUAL_PITCH_CAMPAIGN_ID, state=state)
+
+    _mutate(mutator)
+
+
 def delete_campaign(campaign_id: str) -> dict[str, Any]:
     def mutator(state: dict[str, Any]) -> dict[str, Any]:
         _require(state["campaigns"], campaign_id, "Campaign")
+        # Reserved-but-never-sent addresses would otherwise stay locked to a
+        # campaign that no longer exists; confirmed pitches are untouched.
+        for recipient in state["recipients"]:
+            if recipient.get("campaign_id") == campaign_id:
+                pitch_ledger.release_pitch(
+                    recipient.get("email", ""), campaign_id, state=state
+                )
         state["campaigns"] = [
             item for item in state["campaigns"] if item.get("id") != campaign_id
         ]
@@ -2765,6 +2855,8 @@ def mark_recipient(recipient_id: str, status: str) -> dict[str, Any]:
 
     def mutator(state: dict[str, Any]) -> dict[str, Any]:
         recipient = _require(state["recipients"], recipient_id, "Recipient")
+        if recipient.get("status") == DEDUPED_STATUS:
+            return {"ok": True, "recipient": recipient}
         recipient["status"] = status
         recipient["updated_at"] = _iso(now)
         campaign = _find(state["campaigns"], recipient.get("campaign_id", ""))
@@ -2823,7 +2915,10 @@ def mark_by_email(
         if not matches:
             raise OutreachError("No campaign recipient matches that address.", 404)
         matches.sort(key=lambda item: item.get("updated_at", ""), reverse=True)
+        matches = [m for m in matches if m.get("status") != DEDUPED_STATUS] or matches
         recipient = matches[0]
+        if recipient.get("status") == DEDUPED_STATUS:
+            return {"ok": True, "recipient": recipient}
         recipient["status"] = status
         recipient["updated_at"] = _iso(now)
         campaign = _find(state["campaigns"], recipient.get("campaign_id", ""))
