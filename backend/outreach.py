@@ -2328,6 +2328,8 @@ def _clean_sender(payload: dict[str, Any], existing: dict[str, Any] | None = Non
         "last_imap_error": existing.get("last_imap_error"),
         "last_imap_error_kind": existing.get("last_imap_error_kind"),
         "last_imap_uid": existing.get("last_imap_uid"),
+        "imap_uidvalidity": existing.get("imap_uidvalidity"),
+        "imap_folder_cursors": existing.get("imap_folder_cursors") or {},
         "imap_processed_ids": [str(item) for item in processed_ids][
             -MAX_IMAP_PROCESSED_IDS:
         ],

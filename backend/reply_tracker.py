@@ -203,6 +203,57 @@ _parse_message = parse_raw_message
 # ---------------------------------------------------------------------------
 
 
+SPAM_FOLDER = "\\Junk"
+SPAM_FOLDER_NAMES = (
+    "[gmail]/spam",
+    "spam",
+    "junk",
+    "junk e-mail",
+    "junk email",
+    "bulk mail",
+)
+_LIST_LINE = re.compile(rb'\((?P<flags>[^)]*)\)\s+(?:"(?P<delim>[^"]*)"|NIL)\s+(?P<name>.+)$')
+
+
+def _quote_mailbox(name: str) -> str:
+    if re.fullmatch(r"[A-Za-z0-9_./-]+", name):
+        return name
+    return '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _find_spam_folder(client: imaplib.IMAP4) -> str | None:
+    """The server's Junk/Spam folder: the Junk flag first, then common names."""
+    status, data = client.list()
+    if status != "OK":
+        return None
+    by_name: dict[str, str] = {}
+    for line in data or []:
+        if not isinstance(line, bytes):
+            continue
+        match = _LIST_LINE.match(line.strip())
+        if not match:
+            continue
+        name = match.group("name").strip().strip(b'"').decode("utf-8", "ignore")
+        if b"\\junk" in match.group("flags").lower():
+            return name
+        by_name[name.lower()] = name
+    for candidate in SPAM_FOLDER_NAMES:
+        if candidate in by_name:
+            return by_name[candidate]
+    return None
+
+
+def _uidvalidity(client: imaplib.IMAP4) -> str | None:
+    try:
+        _, data = client.response("UIDVALIDITY")
+    except (imaplib.IMAP4.error, OSError):
+        return None
+    value = data[0] if data else None
+    if isinstance(value, bytes):
+        value = value.decode("ascii", "ignore")
+    return str(value).strip() if value else None
+
+
 def _imap_fetch(
     sender: dict, since_uid: int | None, folder: str = "INBOX"
 ) -> list[dict]:
@@ -239,9 +290,20 @@ def _imap_fetch(
             raise ImapConnectionError(_error_text(error)) from error
 
         try:
-            status, _ = client.select(folder, readonly=True)
+            mailbox = folder
+            if folder == SPAM_FOLDER:
+                mailbox = _find_spam_folder(client) or ""
+                if not mailbox:
+                    return []
+            status, _ = client.select(_quote_mailbox(mailbox), readonly=True)
             if status != "OK":
-                raise ImapProtocolError(f"{folder} could not be selected.")
+                raise ImapProtocolError(f"{mailbox} could not be selected.")
+            seen_validity = _uidvalidity(client)
+            if seen_validity:
+                sender["_imap_uidvalidity_seen"] = seen_validity
+                known = sender.get("_imap_uidvalidity_known")
+                if since_uid is not None and known and str(known) != seen_validity:
+                    since_uid = None
             if since_uid is None:
                 status, data = client.uid("search", None, "ALL")
             else:
@@ -249,7 +311,7 @@ def _imap_fetch(
                     "search", None, f"UID {int(since_uid) + 1}:*"
                 )
             if status != "OK":
-                raise ImapProtocolError(f"{folder} search failed.")
+                raise ImapProtocolError(f"{mailbox} search failed.")
         except imaplib.IMAP4.error as error:
             raise ImapProtocolError(_error_text(error)) from error
         except (OSError, ssl.SSLError, socket.timeout) as error:
@@ -359,31 +421,47 @@ def _record_error(sender_id: str, message: str, kind: str) -> None:
 
 
 def _poll_sender(
-    sender: dict[str, Any], *, folder: str = "INBOX", source: str = "imap"
+    sender: dict[str, Any],
+    *,
+    folder: str = "INBOX",
+    source: str = "imap",
+    record_errors: bool = True,
 ) -> dict[str, int]:
     sender_id = str(sender.get("id") or sender.get("email") or "")
+
+    def _record_error_if(enabled: bool, *args: Any) -> None:
+        if enabled:
+            _record_error(*args)
+
     try:
         account = outreach.decrypt_sender_account(dict(sender))
-        since_uid = sender.get("last_imap_uid") if folder == "INBOX" else None
+        if folder == "INBOX":
+            since_uid = sender.get("last_imap_uid")
+            account["_imap_uidvalidity_known"] = sender.get("imap_uidvalidity")
+        else:
+            cursor = (sender.get("imap_folder_cursors") or {}).get(folder) or {}
+            since_uid = cursor.get("last_uid")
+            account["_imap_uidvalidity_known"] = cursor.get("uidvalidity")
         messages = _fetch_messages_for_folder(account, since_uid, folder=folder)
+        seen_validity = account.get("_imap_uidvalidity_seen")
     except ImapAuthError as error:
         text = _error_text(error)
-        _record_error(sender_id, text, "auth")
+        _record_error_if(record_errors, sender_id, text, "auth")
         logger.warning("IMAP auth failed for sender %s: %s", sender_id, text)
         return {"processed": 0, "errors": 1}
     except ImapConnectionError as error:
         text = _error_text(error)
-        _record_error(sender_id, text, "connection")
+        _record_error_if(record_errors, sender_id, text, "connection")
         logger.warning("IMAP connection failed for sender %s: %s", sender_id, text)
         return {"processed": 0, "errors": 1}
     except ImapProtocolError as error:
         text = _error_text(error)
-        _record_error(sender_id, text, "protocol")
+        _record_error_if(record_errors, sender_id, text, "protocol")
         logger.warning("IMAP protocol error for sender %s: %s", sender_id, text)
         return {"processed": 0, "errors": 1}
     except Exception as error:  # noqa: BLE001 - a bad sender must not stop the poll
         logger.exception("Unexpected IMAP failure for sender %s", sender_id)
-        _record_error(
+        _record_error_if(record_errors, 
             sender_id,
             f"Unexpected IMAP failure: {error.__class__.__name__}",
             "protocol",
@@ -391,17 +469,19 @@ def _poll_sender(
         return {"processed": 0, "errors": 1}
 
     try:
-        if source == "imap" and folder == "INBOX":
+        if source == "imap" and folder == "INBOX" and not seen_validity:
             return _apply_messages(sender_id, messages)
         return reply_processor.apply_messages(
             sender_id,
             messages,
             source=source,
             update_imap_status=(folder == "INBOX"),
+            folder=folder,
+            uidvalidity=seen_validity,
         )
     except Exception:  # noqa: BLE001 - state write failure is per-sender
         logger.exception("Could not apply IMAP messages for sender %s", sender_id)
-        _record_error(sender_id, "Could not save IMAP reply state.", "protocol")
+        _record_error_if(record_errors, sender_id, "Could not save IMAP reply state.", "protocol")
         return {"processed": 0, "errors": 1}
 
 
@@ -471,6 +551,32 @@ def should_poll_sender(
     return (moment - last_checked).total_seconds() >= interval
 
 
+def extra_poll_folders(sender: dict[str, Any]) -> list[str]:
+    """Folders polled besides INBOX: configured ones, then the Junk/Spam folder."""
+    folders: list[str] = []
+    configured = sender.get("imap_folders")
+    for name in configured if isinstance(configured, list) else []:
+        name = str(name).strip()
+        if name and name.upper() != "INBOX" and name not in folders:
+            folders.append(name)
+    folders.append(SPAM_FOLDER)
+    return folders
+
+
+def _poll_all_folders(sender: dict[str, Any], *, source: str = "imap") -> dict[str, int]:
+    total = _poll_sender(sender, source=source)
+    if total.get("errors"):
+        return total
+    for folder in extra_poll_folders(sender):
+        # A broken Junk/extra folder is logged but never replaces the INBOX health line.
+        extra = _poll_sender(sender, folder=folder, source=source, record_errors=False)
+        total = {
+            key: int(total.get(key, 0)) + int(extra.get(key, 0))
+            for key in set(total) | set(extra)
+        }
+    return total
+
+
 def poll_due_senders(*, force: bool = False) -> dict[str, Any]:
     """Runs the always-on polling safety net for senders due for a check."""
     outreach._assert_queue_backend()
@@ -503,7 +609,7 @@ def poll_due_senders(*, force: bool = False) -> dict[str, Any]:
                 if not sender.get("imap_enabled"):
                     results[sender_id] = gmail_res
                     continue
-                imap_res = _poll_sender(sender, source="imap_poll")
+                imap_res = _poll_all_folders(sender, source="imap_poll")
                 results[sender_id] = {
                     "processed": int(gmail_res.get("processed", 0))
                     + int(imap_res.get("processed", 0)),
@@ -511,7 +617,7 @@ def poll_due_senders(*, force: bool = False) -> dict[str, Any]:
                     + int(imap_res.get("errors", 0)),
                 }
                 continue
-            results[sender_id] = _poll_sender(sender)
+            results[sender_id] = _poll_all_folders(sender)
         finally:
             lock.release()
     return {

@@ -385,6 +385,8 @@ def apply_messages(
     source: str = "imap",
     history_id: str | None = None,
     update_imap_status: bool = True,
+    folder: str = "INBOX",
+    uidvalidity: str | int | None = None,
 ) -> dict[str, int]:
     """Durably applies a batch of normalized messages for ``sender_id``.
 
@@ -409,7 +411,27 @@ def apply_messages(
             str(item) for item in (sender.get("imap_processed_ids") or [])
         ]
         processed_set = set(processed)
-        highest_uid = int(sender.get("last_imap_uid") or 0)
+        if folder == "INBOX":
+            stored_uid = sender.get("last_imap_uid")
+            stored_validity = sender.get("imap_uidvalidity")
+        else:
+            cursor = (sender.get("imap_folder_cursors") or {}).get(folder) or {}
+            stored_uid = cursor.get("last_uid")
+            stored_validity = cursor.get("uidvalidity")
+        # A new UIDVALIDITY means the server renumbered the folder, so the old
+        # cursor would skip every message below it.
+        validity_changed = bool(
+            uidvalidity not in (None, "")
+            and stored_validity not in (None, "")
+            and str(stored_validity) != str(uidvalidity)
+        )
+        if validity_changed:
+            logger.warning(
+                "IMAP UIDVALIDITY changed for sender %s folder %s; resetting cursor",
+                sender_id,
+                folder,
+            )
+        highest_uid = 0 if validity_changed else int(stored_uid or 0)
         first_failed_uid = 0
         recipients = _recipients_for_sender(state, sender)
 
@@ -449,8 +471,19 @@ def apply_messages(
         if first_failed_uid:
             highest_uid = min(highest_uid, first_failed_uid - 1)
         sender["imap_processed_ids"] = processed[-outreach.MAX_IMAP_PROCESSED_IDS :]
-        if highest_uid:
-            sender["last_imap_uid"] = highest_uid
+        new_validity = str(uidvalidity) if uidvalidity not in (None, "") else None
+        if folder == "INBOX":
+            if highest_uid or validity_changed:
+                sender["last_imap_uid"] = highest_uid or None
+            if new_validity:
+                sender["imap_uidvalidity"] = new_validity
+        elif highest_uid or validity_changed or new_validity:
+            cursors = sender.setdefault("imap_folder_cursors", {})
+            entry = cursors.setdefault(folder, {})
+            if highest_uid or validity_changed:
+                entry["last_uid"] = highest_uid or None
+            if new_validity:
+                entry["uidvalidity"] = new_validity
         if update_imap_status:
             sender["last_imap_checked_at"] = outreach._iso(now)
             sender["last_imap_error"] = None
