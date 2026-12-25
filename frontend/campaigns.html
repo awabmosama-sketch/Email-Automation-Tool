@@ -9,7 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
   <link rel="icon" type="image/svg+xml" href="/frontend/favicon.svg?v=20261221-purple">
   <link rel="stylesheet" href="/frontend/styles.css?v=20261221-popover-csp-fix">
-  <link rel="stylesheet" href="/frontend/campaigns.css?v=20261221-popover-csp-fix">
+  <link rel="stylesheet" href="/frontend/campaigns.css?v=20261225-advanced-sections">
 </head>
 <body>
   <div class="page console-page">
@@ -682,16 +682,19 @@
                   <select id="campaign-brand"></select>
                 </label>
               </div>
-              <div class="check-row">
-                <label class="check"><input id="campaign-autocomplete" type="checkbox" checked> Mark completed automatically</label>
-                <label class="check"><input id="campaign-use-ai" type="checkbox"> AI personalise each email</label>
-              </div>
-              <label id="campaign-ai-wrap" class="hidden">AI prompt
-                <textarea id="campaign-ai-prompt" rows="3" maxlength="5000" placeholder="Write a short, specific first line using the lead's company and role. Keep the template's structure."></textarea>
-              </label>
-              <label>Unsubscribe base URL <span class="optional">(optional)</span>
-                <input id="campaign-unsubscribe" maxlength="500" placeholder="https://yourdomain.com">
-              </label>
+              <details id="campaign-message-advanced" class="mapping-details">
+                <summary>Advanced: AI personalisation, unsubscribe link</summary>
+                <div class="check-row">
+                  <label class="check"><input id="campaign-autocomplete" type="checkbox" checked> Mark completed automatically</label>
+                  <label class="check"><input id="campaign-use-ai" type="checkbox"> AI personalise each email</label>
+                </div>
+                <label id="campaign-ai-wrap" class="hidden">AI prompt
+                  <textarea id="campaign-ai-prompt" rows="3" maxlength="5000" placeholder="Write a short, specific first line using the lead's company and role. Keep the template's structure."></textarea>
+                </label>
+                <label>Unsubscribe base URL <span class="optional">(optional)</span>
+                  <input id="campaign-unsubscribe" maxlength="500" placeholder="https://yourdomain.com">
+                </label>
+              </details>
             </div>
 
             <div class="wizard-step hidden" data-step="3">
@@ -738,20 +741,6 @@
 
             <div class="wizard-step hidden" data-step="4">
               <h4>Step 4 — Sending rules</h4>
-              <div class="grid grid-4">
-                <label>Per hour
-                  <input id="campaign-hourly" type="number" min="1" max="100" step="1">
-                </label>
-                <label>Per day
-                  <input id="campaign-daily" type="number" min="1" max="500" step="1">
-                </label>
-                <label>Min delay (min)
-                  <input id="campaign-delay-min" type="number" min="1" max="240" step="1">
-                </label>
-                <label>Max delay (min)
-                  <input id="campaign-delay-max" type="number" min="1" max="240" step="1">
-                </label>
-              </div>
               <div class="grid grid-2">
                 <label>Send window starts
                   <select id="campaign-work-start"></select>
@@ -763,6 +752,24 @@
               <div class="check-row">
                 <label class="check"><input id="campaign-weekdays" type="checkbox"> Weekdays only</label>
               </div>
+              <details id="campaign-pacing-advanced" class="mapping-details">
+                <summary>Advanced: send speed and delays</summary>
+                <p class="muted small">Defaults are safe for most accounts. Change only to send slower or faster.</p>
+                <div class="grid grid-4">
+                  <label>Per hour
+                    <input id="campaign-hourly" type="number" min="1" max="100" step="1">
+                  </label>
+                  <label>Per day
+                    <input id="campaign-daily" type="number" min="1" max="500" step="1">
+                  </label>
+                  <label>Min delay (min)
+                    <input id="campaign-delay-min" type="number" min="1" max="240" step="1">
+                  </label>
+                  <label>Max delay (min)
+                    <input id="campaign-delay-max" type="number" min="1" max="240" step="1">
+                  </label>
+                </div>
+              </details>
               <div class="report-section"><h4>Review</h4></div>
               <div id="campaign-review" class="entity-meta campaign-review"></div>
             </div>
@@ -1185,6 +1192,6 @@
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   <!-- Bump ?v= when campaigns.js changes; a build-time hash would remove this manual step. -->
-  <script src="/frontend/campaigns.js?v=20261221-popover-csp-fix"></script>
+  <script src="/frontend/campaigns.js?v=20261225-advanced-sections"></script>
 </body>
 </html>

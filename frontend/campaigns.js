@@ -1417,6 +1417,15 @@ function openCampaignModal(campaign = null) {
   $("campaign-work-start").value = String(campaign?.work_start_hour ?? 9);
   $("campaign-work-end").value = String(campaign?.work_end_hour ?? 18);
   $("campaign-ai-wrap").classList.toggle("hidden", !$("campaign-use-ai").checked);
+  // Open an Advanced section only when this campaign already changed something in it.
+  $("campaign-message-advanced").open = Boolean(
+    campaign &&
+      (campaign.use_ai || campaign.ai_prompt || campaign.unsubscribe_base_url || !campaign.auto_complete)
+  );
+  $("campaign-pacing-advanced").open = Boolean(
+    campaign &&
+      (campaign.hourly_limit || campaign.daily_limit || campaign.delay_min_minutes || campaign.delay_max_minutes)
+  );
   renderFollowupEditor(
     $("campaign-followups"),
     campaign?.followups || [],
@@ -1617,6 +1626,16 @@ function setFormError(id, message) {
   notice.textContent = text;
   notice.classList.remove("hidden");
 }
+
+// A browser cannot focus an invalid field inside a closed <details>, so open it.
+$("campaign-form").addEventListener(
+  "invalid",
+  (event) => {
+    const advanced = event.target.closest && event.target.closest("details.mapping-details");
+    if (advanced) advanced.open = true;
+  },
+  true
+);
 
 $("campaign-form").addEventListener("submit", async (event) => {
   event.preventDefault();
