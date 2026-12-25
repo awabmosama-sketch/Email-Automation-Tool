@@ -314,6 +314,11 @@ def apply_message(
     if not recipient:
         return "unrelated"
 
+    if outreach.has_replied(recipient):
+        # A later auto-reply or second answer must not overwrite the human
+        # reply that already stopped the sequence.
+        return "duplicates"
+
     received_at = str(message.get("received_at") or "").strip() or now_iso
     recipient["reply_message_id"] = str(message.get("message_id") or "").strip()
     recipient["reply_snippet"] = _collapse(str(message.get("body_snippet") or ""))
@@ -395,6 +400,7 @@ def apply_messages(
         ]
         processed_set = set(processed)
         highest_uid = int(sender.get("last_imap_uid") or 0)
+        first_failed_uid = 0
         recipients = _recipients_for_sender(state, sender)
 
         for message in messages:
@@ -410,9 +416,6 @@ def apply_messages(
             if message_id in processed_set:
                 counts["duplicates"] += 1
                 continue
-            processed.append(message_id)
-            processed_set.add(message_id)
-            counts["processed"] += 1
             try:
                 outcome = apply_message(state, sender, recipients, message, now)
             except Exception:
@@ -423,10 +426,18 @@ def apply_messages(
                     sender_id,
                 )
                 counts["errors"] += 1
+                # Leave it unprocessed and hold the cursor so the next poll retries.
+                if uid and (not first_failed_uid or uid < first_failed_uid):
+                    first_failed_uid = uid
                 continue
+            processed.append(message_id)
+            processed_set.add(message_id)
+            counts["processed"] += 1
             if outcome in counts:
                 counts[outcome] += 1
 
+        if first_failed_uid:
+            highest_uid = min(highest_uid, first_failed_uid - 1)
         sender["imap_processed_ids"] = processed[-outreach.MAX_IMAP_PROCESSED_IDS :]
         if highest_uid:
             sender["last_imap_uid"] = highest_uid

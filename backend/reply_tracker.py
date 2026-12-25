@@ -134,9 +134,15 @@ def parse_raw_message(uid: int, raw: bytes) -> dict[str, Any]:
     elif is_bounce:
         # Some NDRs only mention the address in the human-readable body.
         body = _plain_text_body(message)
-        email_match = re.search(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", body)
-        if email_match:
-            failed_recipient = email_match.group(0).strip().lower()
+        for email_match in re.finditer(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", body):
+            candidate = email_match.group(0).strip().lower()
+            if candidate == from_addr or candidate.split("@", 1)[0] in {
+                "mailer-daemon",
+                "postmaster",
+            }:
+                continue
+            failed_recipient = candidate
+            break
 
     bounce_reason = ""
     diagnostic = re.search(
@@ -151,9 +157,11 @@ def parse_raw_message(uid: int, raw: bytes) -> dict[str, Any]:
     precedence = _decode_header(message.get("Precedence")).lower()
     subject_lower = subject.lower()
     is_auto_reply = (
-        auto_submitted in {"auto-replied", "auto-generated"}
+        auto_submitted.split(";", 1)[0].strip() in {"auto-replied", "auto-generated"}
         or any(subject_lower.startswith(prefix) for prefix in AUTO_REPLY_SUBJECT_PREFIXES)
         or "auto" in precedence
+        or precedence in {"bulk", "junk"}
+        or bool(message.get("X-Autoreply") or message.get("X-Autorespond"))
     )
 
     received_at = ""
@@ -253,7 +261,12 @@ def _imap_fetch(
         uids = sorted(int(token) for token in str(raw_uids).split() if token.isdigit())
         if since_uid is not None:
             uids = [uid for uid in uids if uid > int(since_uid)]
-        uids = uids[-outreach.MAX_IMAP_MESSAGES_PER_POLL :]
+        if since_uid is None:
+            uids = uids[-outreach.MAX_IMAP_MESSAGES_PER_POLL :]
+        else:
+            # Oldest first: the cursor only advances over what was fetched, so a
+            # backlog drains over several polls instead of being skipped.
+            uids = uids[: outreach.MAX_IMAP_MESSAGES_PER_POLL]
 
         messages: list[dict[str, Any]] = []
         for uid in uids:
