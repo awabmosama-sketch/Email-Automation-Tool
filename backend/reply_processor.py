@@ -41,28 +41,37 @@ def _collapse(text: str, limit: int = 200) -> str:
 def _recipients_for_sender(
     state: dict[str, Any], sender: dict[str, Any]
 ) -> list[dict[str, Any]]:
-    """Recipients whose replies land in ``sender``'s mailbox.
+    """Recipients tracked through ``sender``'s mailbox.
 
-    That is everyone this account sent to, plus everyone sent from an account
-    whose ``reply_inbox_sender_id`` points here.
+    That is everything this account sent (bounces return here) plus everyone
+    whose reply inbox was resolved to this account at send time. Recipients
+    sent before that snapshot existed fall back to the senders currently
+    linked to this inbox.
     """
     sender_id = sender.get("id")
-    mailbox_ids = {sender_id} | {
+    linked_ids = {sender_id} | {
         other.get("id")
         for other in state["senders"]
         if other.get("reply_inbox_sender_id") == sender_id
     }
-    campaign_ids = {
+    legacy_campaign_ids = {
         campaign.get("id")
         for campaign in state["campaigns"]
-        if campaign.get("sender_id") in mailbox_ids
+        if campaign.get("sender_id") in linked_ids
     }
-    return [
-        recipient
-        for recipient in state["recipients"]
-        if recipient.get("sender_id") in mailbox_ids
-        or recipient.get("campaign_id") in campaign_ids
-    ]
+
+    def tracked(recipient: dict[str, Any]) -> bool:
+        if recipient.get("sender_id") == sender_id:
+            return True
+        snapshot = recipient.get("reply_inbox_sender_id")
+        if snapshot:
+            return snapshot == sender_id
+        return (
+            recipient.get("sender_id") in linked_ids
+            or recipient.get("campaign_id") in legacy_campaign_ids
+        )
+
+    return [recipient for recipient in state["recipients"] if tracked(recipient)]
 
 
 def _thread_header_tokens(message: dict[str, Any]) -> tuple[list[str], list[str]]:

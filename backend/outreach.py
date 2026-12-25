@@ -1477,6 +1477,7 @@ def claim_due(
 
                 recipient["status"] = "sending"
                 recipient["sender_id"] = claim_sender.get("id", "")
+                recipient["reply_inbox_sender_id"] = (reply_inbox_sender(state, claim_sender) or claim_sender).get("id", "")
                 recipient["claimed_at"] = _iso(now)
                 recipient["attempts"] = int(recipient.get("attempts") or 0) + 1
                 recipient["updated_at"] = _iso(now)
