@@ -158,7 +158,7 @@ def _message_from_settings(
     from_name = sender_name or config.SENDER_NAME
     from_email = settings.get("from_email") or settings["user"]
     msg = MIMEMultipart("alternative")
-    msg["Subject"] = subject
+    msg["Subject"] = " ".join(str(subject or "").split())
     msg["From"] = formataddr((from_name, from_email))
     msg["To"] = to_email
     msg["Reply-To"] = formataddr((from_name, settings.get("reply_to") or from_email))

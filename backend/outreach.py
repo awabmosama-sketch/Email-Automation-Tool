@@ -915,8 +915,9 @@ def _sender_caps_allow(
     if hourly_cap and sum(1 for stamp in stamps if stamp > now - timedelta(hours=1)) >= hourly_cap:
         return False
     if daily_cap:
-        local_today = now.astimezone(_timezone({"timezone": sender.get("timezone") or "UTC"})).date()
-        todays = [stamp for stamp in stamps if stamp.astimezone(_timezone({"timezone": sender.get("timezone") or "UTC"})).date() == local_today]
+        zone = _timezone({"timezone": sender.get("timezone") or "UTC"})
+        local_today = now.astimezone(zone).date()
+        todays = [stamp for stamp in stamps if stamp.astimezone(zone).date() == local_today]
         if len(todays) >= daily_cap:
             return False
     return True

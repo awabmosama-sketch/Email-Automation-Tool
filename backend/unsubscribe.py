@@ -23,6 +23,8 @@ def verify_token(token: str) -> str | None:
     payload, separator, signature = (token or "").partition(".")
     if not separator or not payload or not signature:
         return None
+    if not payload.isascii() or not signature.isascii():
+        return None
     if not hmac.compare_digest(signature, _sign(payload)):
         return None
     try:
