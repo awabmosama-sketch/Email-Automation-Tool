@@ -1,5 +1,4 @@
 import json
-import os
 import threading
 from typing import Any, Callable
 
@@ -174,7 +173,7 @@ def _get_pool() -> ConnectionPool:
         pool = ConnectionPool(
             conninfo=config.DATABASE_URL,
             min_size=0,
-            max_size=max(1, int(os.getenv("DB_POOL_SIZE", "4"))),
+            max_size=config._env_int("DB_POOL_SIZE", 4, minimum=1),
             kwargs={"row_factory": dict_row},
             # Serverless instances freeze between requests and the database
             # (Neon) closes idle SSL sessions, so test each connection on checkout
