@@ -74,6 +74,31 @@
   color: var(--accent-text);
 }
 
+.view-switch {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  margin: -8px 0 18px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--paper);
+}
+.view-switch.hidden { display: none; }
+.view-switch .switch-btn {
+  border: 0;
+  background: transparent;
+  padding: 6px 14px;
+  border-radius: 6px;
+  font: 500 12px var(--display);
+  color: var(--muted);
+  cursor: pointer;
+}
+.view-switch .switch-btn:hover { color: var(--ink); }
+.view-switch .switch-btn.active {
+  background: var(--white);
+  color: var(--accent-text);
+}
+
 .console-toolbar {
   display: flex;
   align-items: flex-end;
