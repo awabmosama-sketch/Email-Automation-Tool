@@ -20,7 +20,10 @@ def test_root_redirects_to_console_and_composer_is_served(client):
     assert composer.status_code == 200
     assert "Create an email" in composer.text
     assert 'href="/campaigns"' in composer.text
-    assert "/campaigns?page=" not in composer.text
+    assert 'href="/campaigns?page=dashboard"' in composer.text
+    assert 'href="/campaigns?page=campaigns"' in composer.text
+    assert 'href="/campaigns?page=contacts"' in composer.text
+    assert 'href="/campaigns?page=settings"' in composer.text
     assert client.get("/composer/").status_code == 200
 
     console = client.get("/campaigns")
