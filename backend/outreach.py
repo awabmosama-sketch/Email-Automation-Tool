@@ -1558,6 +1558,13 @@ def finish_send(
         recipient = _find(state["recipients"], recipient_id)
         if not campaign or not recipient:
             return {"ok": False}
+        logger.info(
+            "[SEND] recipient=%s message_id=%s status=%s campaign=%s",
+            recipient.get("email", "?"),
+            message_id or recipient.get("message_id") or "-",
+            status,
+            campaign_id,
+        )
         reply_detected = has_replied(recipient)
         followup_failed = (
             status == "failed" and int(recipient.get("followup_step") or 0) > 0

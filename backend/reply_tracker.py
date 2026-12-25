@@ -619,6 +619,7 @@ def poll_due_senders(*, force: bool = False) -> dict[str, Any]:
                 continue
             results[sender_id] = _poll_all_folders(sender)
         finally:
+            _log_reply_check(sender, results.get(sender_id) or {})
             lock.release()
     return {
         "senders": results,
@@ -626,9 +627,37 @@ def poll_due_senders(*, force: bool = False) -> dict[str, Any]:
     }
 
 
+def _log_reply_check(sender: dict[str, Any], counts: dict[str, Any]) -> None:
+    label = sender.get("email") or sender.get("id") or "?"
+    logger.info(
+        "[REPLY CHECK] sender=%s messages=%s matched=%s errors=%s",
+        label,
+        counts.get("seen", 0),
+        counts.get("replied", 0),
+        counts.get("errors", 0),
+    )
+
+
 def imap_poll_once() -> dict[str, Any]:
     """Polls every IMAP-enabled sender once and applies replies/bounces."""
     return poll_due_senders(force=True)
+
+
+def check_replies() -> dict[str, Any]:
+    """Runs one forced reply pass and summarises what it found."""
+    per_sender = poll_due_senders(force=True)["senders"]
+    checked = {
+        key: value for key, value in per_sender.items() if not value.get("skipped")
+    }
+    return {
+        "ok": not any(value.get("errors") for value in per_sender.values()),
+        "senders_checked": len(checked),
+        "senders_skipped": len(per_sender) - len(checked),
+        "messages_seen": sum(int(v.get("seen", 0)) for v in checked.values()),
+        "replies_matched": sum(int(v.get("replied", 0)) for v in checked.values()),
+        "errors": sum(int(v.get("errors", 0)) for v in per_sender.values()),
+        "senders": per_sender,
+    }
 
 
 def start_watchers(senders: list[dict[str, Any]] | None = None) -> None:
