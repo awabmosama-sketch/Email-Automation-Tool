@@ -202,9 +202,9 @@ GMAIL_PUBSUB_SUBSCRIPTION = os.getenv("GMAIL_PUBSUB_SUBSCRIPTION", "").strip()
 GMAIL_PUSH_ENABLED = _env_bool("GMAIL_PUSH_ENABLED", bool(GMAIL_PUBSUB_TOPIC))
 GMAIL_WATCH_LABELS = [
     label.strip()
-    for label in os.getenv("GMAIL_WATCH_LABELS", "INBOX").split(",")
+    for label in os.getenv("GMAIL_WATCH_LABELS", "INBOX,SPAM").split(",")
     if label.strip()
-] or ["INBOX"]
+] or ["INBOX", "SPAM"]
 # Renew watches daily and whenever expiry is within 24 hours (Gmail cap is 7 days).
 GMAIL_WATCH_RENEW_BEFORE_SECONDS = _env_int(
     "GMAIL_WATCH_RENEW_BEFORE_SECONDS", 86400, minimum=3600, maximum=518400
