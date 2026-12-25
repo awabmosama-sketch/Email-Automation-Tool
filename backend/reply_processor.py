@@ -405,6 +405,7 @@ def apply_messages(
 
     def mutator(state: dict[str, Any]) -> dict[str, int]:
         counts = {
+            "seen": len(messages),
             "processed": 0,
             "replied": 0,
             "auto_reply": 0,

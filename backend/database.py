@@ -176,6 +176,11 @@ def _get_pool() -> ConnectionPool:
             min_size=0,
             max_size=max(1, int(os.getenv("DB_POOL_SIZE", "4"))),
             kwargs={"row_factory": dict_row},
+            # Serverless instances freeze between requests and the database
+            # (Neon) closes idle SSL sessions, so test each connection on checkout
+            # and replace dead ones instead of failing the request.
+            check=ConnectionPool.check_connection,
+            max_idle=60,
             open=False,
         )
         try:

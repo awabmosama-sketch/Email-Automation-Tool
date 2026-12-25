@@ -252,6 +252,7 @@ async def require_session(request: Request, call_next):
     if path in {
         "/api/queue/tick",
         "/api/replies/tick",
+        "/api/replies/check",
         "/api/outreach/webhook",
     } and _scheduler_authorized(request):
         return await call_next(request)
@@ -2061,6 +2062,18 @@ def replies_tick(request: Request) -> dict[str, Any]:
     ):
         raise HTTPException(status_code=401, detail="Authentication required.")
     return reply_tracker.imap_poll_once()
+
+
+@app.post("/api/replies/check")
+def replies_check(request: Request) -> dict[str, Any]:
+    """Runs one reply pass for every reply-tracking sender and reports results."""
+    if (
+        config.auth_enabled()
+        and not _scheduler_authorized(request)
+        and not _session_email(request)
+    ):
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    return reply_tracker.check_replies()
 
 
 @app.post("/api/replies/gmail-push")
