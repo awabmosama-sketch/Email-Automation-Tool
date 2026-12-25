@@ -859,6 +859,7 @@ def public_sender(sender: dict[str, Any]) -> dict[str, Any]:
     view.setdefault("imap_username", "")
     view.setdefault("imap_enabled", False)
     view.setdefault("imap_folders", [])
+    view.setdefault("reply_inbox_sender_id", "")
     view.setdefault("last_imap_checked_at", None)
     view.setdefault("last_imap_error", None)
     view.setdefault("last_imap_error_kind", None)
@@ -1485,6 +1486,7 @@ def claim_due(
                         "campaign": copy.deepcopy(campaign),
                         "recipient": copy.deepcopy(recipient),
                         "sender": copy.deepcopy(claim_sender),
+                        "reply_to": reply_inbox_email(state, claim_sender),
                         "template": copy.deepcopy(claim_template),
                         "brand": copy.deepcopy(brand),
                         "subject": claim_subject,
@@ -1786,6 +1788,8 @@ def process_queue(max_sends: int = 10) -> dict[str, Any]:
                 body, sender.get("name") or config.SENDER_NAME, unsubscribe_url or None
             )
             sending_account = decrypt_sender_account(sender)
+            if claim.get("reply_to"):
+                sending_account["reply_to"] = claim["reply_to"]
             if _record_replied_claim(recipient["id"]):
                 results.append({"email": email, "status": REPLIED_STATUS})
                 continue
@@ -2282,6 +2286,12 @@ def _clean_sender(payload: dict[str, Any], existing: dict[str, Any] | None = Non
         "imap_username": imap_username,
         "imap_enabled": imap_enabled,
         "imap_folders": imap_folders,
+        "reply_inbox_sender_id": str(
+            payload.get(
+                "reply_inbox_sender_id", existing.get("reply_inbox_sender_id", "")
+            )
+            or ""
+        ).strip()[:40],
         "last_imap_checked_at": existing.get("last_imap_checked_at"),
         "last_imap_error": existing.get("last_imap_error"),
         "last_imap_error_kind": existing.get("last_imap_error_kind"),
@@ -2290,6 +2300,40 @@ def _clean_sender(payload: dict[str, Any], existing: dict[str, Any] | None = Non
             -MAX_IMAP_PROCESSED_IDS:
         ],
     }
+
+
+def reply_inbox_sender(
+    state: dict[str, Any], sender: dict[str, Any]
+) -> dict[str, Any] | None:
+    """The connected account whose mailbox receives replies to ``sender``."""
+    inbox_id = str(sender.get("reply_inbox_sender_id") or "")
+    if not inbox_id or inbox_id == sender.get("id"):
+        return None
+    return _find(state["senders"], inbox_id)
+
+
+def reply_inbox_email(state: dict[str, Any], sender: dict[str, Any]) -> str:
+    inbox = reply_inbox_sender(state, sender)
+    return str(inbox.get("email") or "").strip() if inbox else ""
+
+
+def _validate_reply_inbox(
+    state: dict[str, Any], sender: dict[str, Any], sender_id: str = ""
+) -> None:
+    inbox_id = sender.get("reply_inbox_sender_id") or ""
+    if not inbox_id:
+        return
+    if inbox_id == sender_id:
+        sender["reply_inbox_sender_id"] = ""
+        return
+    inbox = _find(state["senders"], inbox_id)
+    if not inbox:
+        raise OutreachError("The reply inbox account no longer exists.", 422)
+    if not (inbox.get("imap_enabled") or inbox.get("gmail_push_enabled")):
+        raise OutreachError(
+            "Turn on reply tracking (IMAP or Gmail push) for the reply inbox account first.",
+            422,
+        )
 
 
 def create_sender(payload: dict[str, Any]) -> dict[str, Any]:
@@ -2301,6 +2345,7 @@ def create_sender(payload: dict[str, Any]) -> dict[str, Any]:
     def mutator(state: dict[str, Any]) -> dict[str, Any]:
         if any(item.get("email") == sender["email"] for item in state["senders"]):
             raise OutreachError("A sender with this email already exists.", 409)
+        _validate_reply_inbox(state, sender)
         # New senders start the warm-up clock unless the caller explicitly
         # disables warm-up. Existing rows are never backfilled: a missing
         # warmup_started_at means "already warmed".
@@ -2324,6 +2369,15 @@ def update_sender(sender_id: str, payload: dict[str, Any]) -> dict[str, Any]:
             for item in state["senders"]
         ):
             raise OutreachError("Another sender already uses this email.", 409)
+        _validate_reply_inbox(state, cleaned, sender_id)
+        if not (cleaned.get("imap_enabled") or cleaned.get("gmail_push_enabled")) and any(
+            item.get("reply_inbox_sender_id") == sender_id for item in state["senders"]
+        ):
+            raise OutreachError(
+                "Other senders send replies to this mailbox. Keep reply tracking on "
+                "or point them elsewhere first.",
+                409,
+            )
         cleaned.update(
             {"id": sender_id, "created_at": existing.get("created_at", now), "updated_at": now}
         )
@@ -2340,6 +2394,11 @@ def delete_sender(sender_id: str) -> dict[str, Any]:
         if any(campaign.get("sender_id") == sender_id for campaign in state["campaigns"]):
             raise OutreachError(
                 "This sender is assigned to a campaign. Reassign or delete that campaign first.",
+                409,
+            )
+        if any(item.get("reply_inbox_sender_id") == sender_id for item in state["senders"]):
+            raise OutreachError(
+                "Other senders send replies to this mailbox. Point them elsewhere first.",
                 409,
             )
         state["senders"] = [item for item in state["senders"] if item.get("id") != sender_id]

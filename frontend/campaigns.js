@@ -2144,6 +2144,15 @@ function openSenderModal(sender = null) {
   $("sender-imap-security").value = sender?.imap_security || "";
   $("sender-imap-username").value = sender?.imap_username || "";
   $("sender-imap-enabled").checked = Boolean(sender?.imap_enabled);
+  fillSelect(
+    $("sender-reply-inbox"),
+    (state.senders || []).filter(
+      (item) => item.id !== sender?.id && (item.imap_enabled || item.gmail_push_enabled)
+    ),
+    "This account's own inbox",
+    (item) => item.email,
+    sender?.reply_inbox_sender_id || ""
+  );
   renderSenderImapHealth(sender);
   setFormError("sender-form-error", "");
   openModal("sender-modal");
@@ -2242,6 +2251,7 @@ $("sender-form").addEventListener("submit", async (event) => {
     imap_security: $("sender-imap-security").value,
     imap_username: $("sender-imap-username").value.trim(),
     imap_enabled: $("sender-imap-enabled").checked,
+    reply_inbox_sender_id: $("sender-reply-inbox").value,
   };
   if (password) payload.password = password;
   if (!sender && !password) {

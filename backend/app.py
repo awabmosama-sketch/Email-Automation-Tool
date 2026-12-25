@@ -470,6 +470,7 @@ class SenderRequest(BaseModel):
     imap_username: str = Field(default="", max_length=320)
     imap_enabled: bool = False
     imap_folders: list[str] = Field(default_factory=list)
+    reply_inbox_sender_id: str = Field(default="", max_length=40)
     oauth_token: str = Field(default="", max_length=4000)
     gmail_refresh_token: str = Field(default="", max_length=4000)
     gmail_client_id: str = Field(default="", max_length=255)
