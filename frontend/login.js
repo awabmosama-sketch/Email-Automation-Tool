@@ -47,7 +47,7 @@ form.addEventListener("submit", async (event) => {
 
     if (!response.ok) {
       passwordInput.value = "";
-      showError(data.detail || "Sign-in failed. Please try again.");
+      showError(typeof data.detail === "string" && data.detail ? data.detail : "Sign-in failed. Please try again.");
       return;
     }
 

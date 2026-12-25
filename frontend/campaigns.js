@@ -335,10 +335,6 @@ function fillSelect(select, items, emptyLabel, labelFn, selected = "") {
   select.innerHTML = options.join("");
 }
 
-function countCell(label, value) {
-  return `<div class="count-cell"><span>${esc(label)}</span><strong>${Number(value || 0)}</strong></div>`;
-}
-
 function statusChip(status) {
   const safe = esc(status || "draft");
   return `<span class="status-chip ${safe}">${safe.replace(/_/g, " ")}</span>`;
@@ -2979,6 +2975,8 @@ async function initAuth() {
     if (!me.auth_enabled) {
       $("account-block").classList.add("hidden");
       $("logout-button").classList.add("hidden");
+      const account = $("settings-account");
+      if (account) account.textContent = "Sign-in not required";
       return true;
     }
     if (!me.authenticated) {
@@ -2988,6 +2986,8 @@ async function initAuth() {
     const email = me.email || "";
     $("account-email").textContent = email;
     $("account-avatar").textContent = (email.charAt(0) || "A").toUpperCase();
+    const account = $("settings-account");
+    if (account) account.textContent = email || "Signed in";
     return true;
   } catch (error) {
     // A network blip or 5xx must not sign the user out; real 401s redirect in api().
