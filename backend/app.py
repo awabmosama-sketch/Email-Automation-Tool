@@ -470,6 +470,7 @@ class SenderRequest(BaseModel):
     imap_username: str = Field(default="", max_length=320)
     imap_enabled: bool = False
     imap_folders: list[str] = Field(default_factory=list)
+    reply_inbox_sender_id: str = Field(default="", max_length=40)
     oauth_token: str = Field(default="", max_length=4000)
     gmail_refresh_token: str = Field(default="", max_length=4000)
     gmail_client_id: str = Field(default="", max_length=255)
@@ -1657,20 +1658,35 @@ def send_pitch(request: PitchSendRequest, http_request: Request) -> dict[str, An
             ),
         )
 
+    holder = outreach.reserve_manual_pitch(recipient_email)
+    if holder:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"{recipient_email} was already pitched "
+                f"({holder.get('campaign_name') or 'another campaign'}). "
+                "Each address gets one first email."
+            ),
+        )
+
     sender_name = request.sender_name.strip() if request.sender_name and request.sender_name.strip() else (company_name or config.SENDER_NAME)
     unsubscribe_url = build_unsubscribe_url(recipient_email, _public_base_url(http_request))
     html = wrap_in_html(body, sender_name, unsubscribe_url=unsubscribe_url or None)
-    success, send_error = send_email(
-        recipient_email,
-        subject,
-        html,
-        body,
-        smtp_provider=request.smtp_provider,
-        smtp_user=request.smtp_user,
-        smtp_password=request.smtp_password,
-        sender_name=sender_name,
-        unsubscribe_url=unsubscribe_url or None,
-    )
+    success = False
+    try:
+        success, send_error = send_email(
+            recipient_email,
+            subject,
+            html,
+            body,
+            smtp_provider=request.smtp_provider,
+            smtp_user=request.smtp_user,
+            smtp_password=request.smtp_password,
+            sender_name=sender_name,
+            unsubscribe_url=unsubscribe_url or None,
+        )
+    finally:
+        outreach.settle_manual_pitch(recipient_email, success)
     log_send(recipient_email, "pitch:sent" if success else "pitch:failed", subject)
 
     if success:
@@ -2029,6 +2045,7 @@ def queue_tick(request: Request) -> dict[str, Any]:
     return outreach.process_queue(max_sends=config.QUEUE_MAX_PER_TICK)
 
 
+@app.get("/api/replies/tick")
 @app.post("/api/replies/tick")
 def replies_tick(request: Request) -> dict[str, Any]:
     if (

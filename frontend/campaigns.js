@@ -69,6 +69,7 @@ const state = {
   preflight: null,
   totals: {},
   limits: {},
+  campaignDefaults: {},
   tab: "campaigns",
   editing: { campaign: null, template: null, sender: null, brand: null },
   mapping: {},
@@ -138,7 +139,8 @@ async function api(path, options = {}) {
   const response = await fetch(path, config);
   if (response.status === 401) {
     window.location.assign("/login?next=/campaigns");
-    throw new Error("Your session expired. Please sign in again.");
+    // Never settles, so callers do not flash an error toast mid-redirect.
+    return new Promise(() => {});
   }
   let data = {};
   try {
@@ -1149,6 +1151,7 @@ function renderOverview(data) {
 
   const limits = data.limits || {};
   state.limits = limits;
+  state.campaignDefaults = data.campaign_defaults || {};
   const hourlyInput = $("limit-hourly");
   const dailyInput = $("limit-daily");
   if (hourlyInput && limits.hourly_limit != null) hourlyInput.value = limits.hourly_limit;
@@ -1416,6 +1419,18 @@ function openCampaignModal(campaign = null) {
   $("campaign-work-start").value = String(campaign?.work_start_hour ?? 9);
   $("campaign-work-end").value = String(campaign?.work_end_hour ?? 18);
   $("campaign-ai-wrap").classList.toggle("hidden", !$("campaign-use-ai").checked);
+  // Open an Advanced section only when this campaign already changed something in it.
+  $("campaign-message-advanced").open = Boolean(
+    campaign &&
+      (campaign.use_ai || campaign.ai_prompt || campaign.unsubscribe_base_url || !campaign.auto_complete)
+  );
+  const paceDefaults = state.campaignDefaults;
+  $("campaign-pacing-advanced").open = Boolean(
+    campaign &&
+      ["hourly_limit", "daily_limit", "delay_min_minutes", "delay_max_minutes"].some(
+        (key) => campaign[key] != null && campaign[key] !== paceDefaults[key]
+      )
+  );
   renderFollowupEditor(
     $("campaign-followups"),
     campaign?.followups || [],
@@ -1616,6 +1631,16 @@ function setFormError(id, message) {
   notice.textContent = text;
   notice.classList.remove("hidden");
 }
+
+// A browser cannot focus an invalid field inside a closed <details>, so open it.
+$("campaign-form").addEventListener(
+  "invalid",
+  (event) => {
+    const advanced = event.target.closest && event.target.closest("details.mapping-details");
+    if (advanced) advanced.open = true;
+  },
+  true
+);
 
 $("campaign-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -2143,6 +2168,15 @@ function openSenderModal(sender = null) {
   $("sender-imap-security").value = sender?.imap_security || "";
   $("sender-imap-username").value = sender?.imap_username || "";
   $("sender-imap-enabled").checked = Boolean(sender?.imap_enabled);
+  fillSelect(
+    $("sender-reply-inbox"),
+    (state.senders || []).filter(
+      (item) => item.id !== sender?.id && (item.imap_enabled || item.gmail_push_enabled)
+    ),
+    "This account's own inbox",
+    (item) => item.email,
+    sender?.reply_inbox_sender_id || ""
+  );
   renderSenderImapHealth(sender);
   setFormError("sender-form-error", "");
   openModal("sender-modal");
@@ -2241,6 +2275,7 @@ $("sender-form").addEventListener("submit", async (event) => {
     imap_security: $("sender-imap-security").value,
     imap_username: $("sender-imap-username").value.trim(),
     imap_enabled: $("sender-imap-enabled").checked,
+    reply_inbox_sender_id: $("sender-reply-inbox").value,
   };
   if (password) payload.password = password;
   if (!sender && !password) {
@@ -2934,17 +2969,20 @@ async function initAuth() {
     if (!me.auth_enabled) {
       $("account-block").classList.add("hidden");
       $("logout-button").classList.add("hidden");
-      return;
+      return true;
     }
     if (!me.authenticated) {
       window.location.assign("/login?next=/campaigns");
-      return;
+      return false;
     }
     const email = me.email || "";
     $("account-email").textContent = email;
     $("account-avatar").textContent = (email.charAt(0) || "A").toUpperCase();
+    return true;
   } catch (error) {
-    window.location.assign("/login?next=/campaigns");
+    // A network blip or 5xx must not sign the user out; real 401s redirect in api().
+    showNotice("Could not confirm your session. Some actions may fail until the connection recovers.", "error");
+    return true;
   }
 }
 
@@ -2953,17 +2991,31 @@ showPage(initialPage);
 
 fillHourSelects();
 renderMapping();
-initAuth().finally(async () => {
+initAuth().then(async (signedIn) => {
+  if (!signedIn) return;
+  // Opening the console is the wake signal for a sleeping serverless app;
+  // it is fire-and-forget, so it must not delay the first render.
+  const woken = wakeServer();
   await refreshAll();
+  const requested = new URLSearchParams(window.location.search).get("page");
+  showPage(requested || "dashboard");
   await Promise.allSettled([
     loadContactsPage(0, { refreshTotal: true }),
     loadPreflight(),
+    loadCatchupSettings(),
+    woken,
   ]);
-  // Opening the console is the wake signal for a sleeping serverless app.
-  await loadCatchupSettings();
-  await wakeServer();
-  const requested = new URLSearchParams(window.location.search).get("page");
-  showPage(requested || "dashboard");
+});
+
+// Campaigns send in the background, so refresh when the tab comes back into view.
+let lastAutoRefresh = Date.now();
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") return;
+  if (Date.now() - lastAutoRefresh < 60000) return;
+  const active = document.activeElement;
+  if (active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) return;
+  lastAutoRefresh = Date.now();
+  refreshAll().catch(() => {});
 });
 
 /* ------------------------------------------------------------------ */

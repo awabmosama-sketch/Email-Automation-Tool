@@ -204,6 +204,21 @@ queue tick. Both call `imap_poll_once()`. A per-sender in-process lock prevents
 double fetching inside one process; across processes the lock is local, so run the
 poller from a single point.
 
+**Serverless (Vercel Hobby).** There is no resident watcher, and Hobby cron only
+runs daily, so replies are checked whenever the queue runs (every queue run polls
+due mailboxes before claiming sends) and whenever the console wakes the server on
+page load. A reply therefore stops follow-ups before the next send goes out, but
+detection can lag by up to a day while nobody has the console open. A host with a
+long-lived process, or a Pro plan with a sub-daily cron on `/api/queue/tick`,
+removes the lag.
+
+**Reply inbox.** A sender can send replies to a different connected account: in the
+sender editor, under reply tracking, choose **Where should replies go?**. Pick an
+account that already has reply tracking on. The `Reply-To` header then uses that
+account's address, and replies found in its mailbox stop this sender's follow-ups.
+The setting lives on the sender (not the campaign) because the mailbox credentials
+and watchers are per account and every campaign using the sender inherits it.
+
 > ### Zoho Free plan limitation
 >
 > **Zoho's Free plan does not include IMAP.** The server rejects the login with a
@@ -679,6 +694,11 @@ policy or missing DNS authentication.
 
 ## Known limitations
 
+- **Gmail push-only senders do not watch Spam.** Gmail API push/history sync only
+  follows the INBOX label, so a reply Gmail files as spam is missed unless the
+  sender also has IMAP enabled (IMAP polls the Junk/Spam folder). Open: decide
+  whether to add the SPAM label to the Gmail watch together with the reply-inbox
+  work.
 - **No OAuth.** Authentication is SMTP/IMAP with app passwords only. Microsoft 365
   disabled basic SMTP auth for Exchange Online, so Outlook/M365 senders are not
   offered; existing rows stay editable but cannot authenticate. Google Workspace

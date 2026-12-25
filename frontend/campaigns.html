@@ -9,7 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
   <link rel="icon" type="image/svg+xml" href="/frontend/favicon.svg?v=20261221-purple">
   <link rel="stylesheet" href="/frontend/styles.css?v=20261221-popover-csp-fix">
-  <link rel="stylesheet" href="/frontend/campaigns.css?v=20261221-popover-csp-fix">
+  <link rel="stylesheet" href="/frontend/campaigns.css?v=20261225-advanced-sections">
 </head>
 <body>
   <div class="page console-page">
@@ -221,7 +221,7 @@
             <button type="button" class="filter-chip" data-queue-filter="replied" aria-pressed="false">Replied</button>
             <button type="button" class="filter-chip" data-queue-filter="bounced" aria-pressed="false">Bounced</button>
             <button type="button" class="filter-chip" data-queue-filter="awaiting" aria-pressed="false">Awaiting follow-up</button>
-            <button type="button" class="filter-chip" data-queue-filter="deduped" aria-pressed="false">Deduplicated</button>
+            <button type="button" class="filter-chip" data-queue-filter="deduped" aria-pressed="false">Already contacted elsewhere</button>
             <button type="button" class="filter-chip" data-queue-filter="queued" aria-pressed="false">In progress</button>
             <button type="button" class="filter-chip" data-queue-filter="failed" aria-pressed="false">Failed</button>
             <details class="help-tip">
@@ -433,7 +433,7 @@
                     <summary aria-label="About reply tracking">?</summary>
                     <div class="help-tip-panel">
                       <p><span class="help-label">What it does</span>Checks this inbox for replies and bounces and updates recipient status in each campaign.</p>
-                      <p><span class="help-label">Why it may be off</span>Turn on "Check this inbox for replies" to use it. Gmail push needs a Pub/Sub topic on the server. IMAP IDLE needs a long-running server; without it the app checks by polling.</p>
+                      <p><span class="help-label">Why it may be off</span>Turn on "Check this inbox for replies" to use it. Without a live connection to the mailbox, the app simply checks it every few minutes.</p>
                       <p><span class="help-label">How to test</span>Turn it on, save, then click "Check reply tracking". It reports how many messages it found.</p>
                     </div>
                   </details>
@@ -582,7 +582,7 @@
           </article>
           <article class="card guide-card">
             <h3>Reply tracking</h3>
-            <p><span class="help-label">What it does</span>Checks a sending account's inbox and marks matching recipients as Replied or Bounced. Gmail accounts can use Gmail push. Other accounts use IMAP IDLE on a long-running server, or polling as a fallback. Polling still works when push or IDLE is off.</p>
+            <p><span class="help-label">What it does</span>Checks a sending account's inbox and marks matching recipients as Replied or Bounced. It checks the inbox every few minutes, or instantly where the server supports live updates.</p>
             <p class="guide-where"><span class="help-label">Where to find it</span>Email accounts → open an account → Reply tracking tab. You can also turn it on in the account wizard under "Track replies automatically". The Dashboard Feature availability card shows the current method and the reason if it is off.</p>
             <p class="guide-step-label">How to test</p>
             <ol>
@@ -682,16 +682,19 @@
                   <select id="campaign-brand"></select>
                 </label>
               </div>
-              <div class="check-row">
-                <label class="check"><input id="campaign-autocomplete" type="checkbox" checked> Mark completed automatically</label>
-                <label class="check"><input id="campaign-use-ai" type="checkbox"> AI personalise each email</label>
-              </div>
-              <label id="campaign-ai-wrap" class="hidden">AI prompt
-                <textarea id="campaign-ai-prompt" rows="3" maxlength="5000" placeholder="Write a short, specific first line using the lead's company and role. Keep the template's structure."></textarea>
-              </label>
-              <label>Unsubscribe base URL <span class="optional">(optional)</span>
-                <input id="campaign-unsubscribe" maxlength="500" placeholder="https://yourdomain.com">
-              </label>
+              <details id="campaign-message-advanced" class="mapping-details">
+                <summary>Advanced: AI personalisation, unsubscribe link</summary>
+                <div class="check-row">
+                  <label class="check"><input id="campaign-autocomplete" type="checkbox" checked> Mark completed automatically</label>
+                  <label class="check"><input id="campaign-use-ai" type="checkbox"> AI personalise each email</label>
+                </div>
+                <label id="campaign-ai-wrap" class="hidden">AI prompt
+                  <textarea id="campaign-ai-prompt" rows="3" maxlength="5000" placeholder="Write a short, specific first line using the lead's company and role. Keep the template's structure."></textarea>
+                </label>
+                <label>Unsubscribe base URL <span class="optional">(optional)</span>
+                  <input id="campaign-unsubscribe" maxlength="500" placeholder="https://yourdomain.com">
+                </label>
+              </details>
             </div>
 
             <div class="wizard-step hidden" data-step="3">
@@ -738,20 +741,6 @@
 
             <div class="wizard-step hidden" data-step="4">
               <h4>Step 4 — Sending rules</h4>
-              <div class="grid grid-4">
-                <label>Per hour
-                  <input id="campaign-hourly" type="number" min="1" max="100" step="1">
-                </label>
-                <label>Per day
-                  <input id="campaign-daily" type="number" min="1" max="500" step="1">
-                </label>
-                <label>Min delay (min)
-                  <input id="campaign-delay-min" type="number" min="1" max="240" step="1">
-                </label>
-                <label>Max delay (min)
-                  <input id="campaign-delay-max" type="number" min="1" max="240" step="1">
-                </label>
-              </div>
               <div class="grid grid-2">
                 <label>Send window starts
                   <select id="campaign-work-start"></select>
@@ -763,6 +752,24 @@
               <div class="check-row">
                 <label class="check"><input id="campaign-weekdays" type="checkbox"> Weekdays only</label>
               </div>
+              <details id="campaign-pacing-advanced" class="mapping-details">
+                <summary>Advanced: send speed and delays</summary>
+                <p class="muted small">Defaults are safe for most accounts. Change only to send slower or faster.</p>
+                <div class="grid grid-4">
+                  <label>Per hour
+                    <input id="campaign-hourly" type="number" min="1" max="100" step="1">
+                  </label>
+                  <label>Per day
+                    <input id="campaign-daily" type="number" min="1" max="500" step="1">
+                  </label>
+                  <label>Min delay (min)
+                    <input id="campaign-delay-min" type="number" min="1" max="240" step="1">
+                  </label>
+                  <label>Max delay (min)
+                    <input id="campaign-delay-max" type="number" min="1" max="240" step="1">
+                  </label>
+                </div>
+              </details>
               <div class="report-section"><h4>Review</h4></div>
               <div id="campaign-review" class="entity-meta campaign-review"></div>
             </div>
@@ -953,6 +960,12 @@
                   </label>
                   <label class="check"><input id="sender-imap-enabled" type="checkbox"> Check this inbox for replies</label>
                 </div>
+                <label>Where should replies go?
+                  <select id="sender-reply-inbox">
+                    <option value="">This account's own inbox</option>
+                  </select>
+                </label>
+                <p class="muted small">Pick another connected account to receive replies. It must have reply tracking turned on. Replies there still stop this account's follow-ups.</p>
                 <div id="sender-imap-health" class="imap-health"></div>
                 <div class="smtp-health">
                   <button type="button" id="sender-test-imap-button" class="btn btn-ghost btn-sm">Check reply tracking</button>
@@ -1179,6 +1192,6 @@
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   <!-- Bump ?v= when campaigns.js changes; a build-time hash would remove this manual step. -->
-  <script src="/frontend/campaigns.js?v=20261221-popover-csp-fix"></script>
+  <script src="/frontend/campaigns.js?v=20261225-advanced-sections"></script>
 </body>
 </html>

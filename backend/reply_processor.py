@@ -41,16 +41,26 @@ def _collapse(text: str, limit: int = 200) -> str:
 def _recipients_for_sender(
     state: dict[str, Any], sender: dict[str, Any]
 ) -> list[dict[str, Any]]:
+    """Recipients whose replies land in ``sender``'s mailbox.
+
+    That is everyone this account sent to, plus everyone sent from an account
+    whose ``reply_inbox_sender_id`` points here.
+    """
     sender_id = sender.get("id")
+    mailbox_ids = {sender_id} | {
+        other.get("id")
+        for other in state["senders"]
+        if other.get("reply_inbox_sender_id") == sender_id
+    }
     campaign_ids = {
         campaign.get("id")
         for campaign in state["campaigns"]
-        if campaign.get("sender_id") == sender_id
+        if campaign.get("sender_id") in mailbox_ids
     }
     return [
         recipient
         for recipient in state["recipients"]
-        if recipient.get("sender_id") == sender_id
+        if recipient.get("sender_id") in mailbox_ids
         or recipient.get("campaign_id") in campaign_ids
     ]
 
@@ -314,6 +324,11 @@ def apply_message(
     if not recipient:
         return "unrelated"
 
+    if outreach.has_replied(recipient):
+        # A later auto-reply or second answer must not overwrite the human
+        # reply that already stopped the sequence.
+        return "duplicates"
+
     received_at = str(message.get("received_at") or "").strip() or now_iso
     recipient["reply_message_id"] = str(message.get("message_id") or "").strip()
     recipient["reply_snippet"] = _collapse(str(message.get("body_snippet") or ""))
@@ -370,6 +385,8 @@ def apply_messages(
     source: str = "imap",
     history_id: str | None = None,
     update_imap_status: bool = True,
+    folder: str = "INBOX",
+    uidvalidity: str | int | None = None,
 ) -> dict[str, int]:
     """Durably applies a batch of normalized messages for ``sender_id``.
 
@@ -394,7 +411,28 @@ def apply_messages(
             str(item) for item in (sender.get("imap_processed_ids") or [])
         ]
         processed_set = set(processed)
-        highest_uid = int(sender.get("last_imap_uid") or 0)
+        if folder == "INBOX":
+            stored_uid = sender.get("last_imap_uid")
+            stored_validity = sender.get("imap_uidvalidity")
+        else:
+            cursor = (sender.get("imap_folder_cursors") or {}).get(folder) or {}
+            stored_uid = cursor.get("last_uid")
+            stored_validity = cursor.get("uidvalidity")
+        # A new UIDVALIDITY means the server renumbered the folder, so the old
+        # cursor would skip every message below it.
+        validity_changed = bool(
+            uidvalidity not in (None, "")
+            and stored_validity not in (None, "")
+            and str(stored_validity) != str(uidvalidity)
+        )
+        if validity_changed:
+            logger.warning(
+                "IMAP UIDVALIDITY changed for sender %s folder %s; resetting cursor",
+                sender_id,
+                folder,
+            )
+        highest_uid = 0 if validity_changed else int(stored_uid or 0)
+        first_failed_uid = 0
         recipients = _recipients_for_sender(state, sender)
 
         for message in messages:
@@ -410,9 +448,6 @@ def apply_messages(
             if message_id in processed_set:
                 counts["duplicates"] += 1
                 continue
-            processed.append(message_id)
-            processed_set.add(message_id)
-            counts["processed"] += 1
             try:
                 outcome = apply_message(state, sender, recipients, message, now)
             except Exception:
@@ -423,13 +458,32 @@ def apply_messages(
                     sender_id,
                 )
                 counts["errors"] += 1
+                # Leave it unprocessed and hold the cursor so the next poll retries.
+                if uid and (not first_failed_uid or uid < first_failed_uid):
+                    first_failed_uid = uid
                 continue
+            processed.append(message_id)
+            processed_set.add(message_id)
+            counts["processed"] += 1
             if outcome in counts:
                 counts[outcome] += 1
 
+        if first_failed_uid:
+            highest_uid = min(highest_uid, first_failed_uid - 1)
         sender["imap_processed_ids"] = processed[-outreach.MAX_IMAP_PROCESSED_IDS :]
-        if highest_uid:
-            sender["last_imap_uid"] = highest_uid
+        new_validity = str(uidvalidity) if uidvalidity not in (None, "") else None
+        if folder == "INBOX":
+            if highest_uid or validity_changed:
+                sender["last_imap_uid"] = highest_uid or None
+            if new_validity:
+                sender["imap_uidvalidity"] = new_validity
+        elif highest_uid or validity_changed or new_validity:
+            cursors = sender.setdefault("imap_folder_cursors", {})
+            entry = cursors.setdefault(folder, {})
+            if highest_uid or validity_changed:
+                entry["last_uid"] = highest_uid or None
+            if new_validity:
+                entry["uidvalidity"] = new_validity
         if update_imap_status:
             sender["last_imap_checked_at"] = outreach._iso(now)
             sender["last_imap_error"] = None

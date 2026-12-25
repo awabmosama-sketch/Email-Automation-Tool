@@ -2,7 +2,7 @@
 
 import asyncio
 import inspect
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
