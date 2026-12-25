@@ -694,6 +694,11 @@ policy or missing DNS authentication.
 
 ## Known limitations
 
+- **Unverified with real mail.** The dev environment has no working mail
+  credentials, so two paths are covered only by mocked tests: the per-recipient
+  reply-inbox snapshot written on a live send, and real Gmail watch behavior for
+  the `SPAM` label (watch registration and spam-filed replies). Confirm both once
+  real SMTP and Gmail credentials are available.
 - **No OAuth.** Authentication is SMTP/IMAP with app passwords only. Microsoft 365
   disabled basic SMTP auth for Exchange Online, so Outlook/M365 senders are not
   offered; existing rows stay editable but cannot authenticate. Google Workspace
