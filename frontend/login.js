@@ -52,7 +52,7 @@ form.addEventListener("submit", async (event) => {
     }
 
     const next = new URLSearchParams(window.location.search).get("next");
-    const safeNext = next && next.startsWith("/") && !next.startsWith("//") ? next : "/";
+    const safeNext = next && next.startsWith("/") && !next.startsWith("//") && !next.includes("\\") ? next : "/";
     window.location.assign(safeNext);
   } catch (error) {
     showError("Could not reach the server. Check your connection and try again.");

@@ -138,7 +138,8 @@ async function api(path, options = {}) {
   const response = await fetch(path, config);
   if (response.status === 401) {
     window.location.assign("/login?next=/campaigns");
-    throw new Error("Your session expired. Please sign in again.");
+    // Never settles, so callers do not flash an error toast mid-redirect.
+    return new Promise(() => {});
   }
   let data = {};
   try {
@@ -2934,17 +2935,20 @@ async function initAuth() {
     if (!me.auth_enabled) {
       $("account-block").classList.add("hidden");
       $("logout-button").classList.add("hidden");
-      return;
+      return true;
     }
     if (!me.authenticated) {
       window.location.assign("/login?next=/campaigns");
-      return;
+      return false;
     }
     const email = me.email || "";
     $("account-email").textContent = email;
     $("account-avatar").textContent = (email.charAt(0) || "A").toUpperCase();
+    return true;
   } catch (error) {
-    window.location.assign("/login?next=/campaigns");
+    // A network blip or 5xx must not sign the user out; real 401s redirect in api().
+    showNotice("Could not confirm your session. Some actions may fail until the connection recovers.", "error");
+    return true;
   }
 }
 
@@ -2953,17 +2957,31 @@ showPage(initialPage);
 
 fillHourSelects();
 renderMapping();
-initAuth().finally(async () => {
+initAuth().then(async (signedIn) => {
+  if (!signedIn) return;
+  // Opening the console is the wake signal for a sleeping serverless app;
+  // it is fire-and-forget, so it must not delay the first render.
+  const woken = wakeServer();
   await refreshAll();
+  const requested = new URLSearchParams(window.location.search).get("page");
+  showPage(requested || "dashboard");
   await Promise.allSettled([
     loadContactsPage(0, { refreshTotal: true }),
     loadPreflight(),
+    loadCatchupSettings(),
+    woken,
   ]);
-  // Opening the console is the wake signal for a sleeping serverless app.
-  await loadCatchupSettings();
-  await wakeServer();
-  const requested = new URLSearchParams(window.location.search).get("page");
-  showPage(requested || "dashboard");
+});
+
+// Campaigns send in the background, so refresh when the tab comes back into view.
+let lastAutoRefresh = Date.now();
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") return;
+  if (Date.now() - lastAutoRefresh < 60000) return;
+  const active = document.activeElement;
+  if (active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) return;
+  lastAutoRefresh = Date.now();
+  refreshAll().catch(() => {});
 });
 
 /* ------------------------------------------------------------------ */

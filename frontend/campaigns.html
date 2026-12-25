@@ -221,7 +221,7 @@
             <button type="button" class="filter-chip" data-queue-filter="replied" aria-pressed="false">Replied</button>
             <button type="button" class="filter-chip" data-queue-filter="bounced" aria-pressed="false">Bounced</button>
             <button type="button" class="filter-chip" data-queue-filter="awaiting" aria-pressed="false">Awaiting follow-up</button>
-            <button type="button" class="filter-chip" data-queue-filter="deduped" aria-pressed="false">Deduplicated</button>
+            <button type="button" class="filter-chip" data-queue-filter="deduped" aria-pressed="false">Already contacted elsewhere</button>
             <button type="button" class="filter-chip" data-queue-filter="queued" aria-pressed="false">In progress</button>
             <button type="button" class="filter-chip" data-queue-filter="failed" aria-pressed="false">Failed</button>
             <details class="help-tip">
@@ -433,7 +433,7 @@
                     <summary aria-label="About reply tracking">?</summary>
                     <div class="help-tip-panel">
                       <p><span class="help-label">What it does</span>Checks this inbox for replies and bounces and updates recipient status in each campaign.</p>
-                      <p><span class="help-label">Why it may be off</span>Turn on "Check this inbox for replies" to use it. Gmail push needs a Pub/Sub topic on the server. IMAP IDLE needs a long-running server; without it the app checks by polling.</p>
+                      <p><span class="help-label">Why it may be off</span>Turn on "Check this inbox for replies" to use it. Without a live connection to the mailbox, the app simply checks it every few minutes.</p>
                       <p><span class="help-label">How to test</span>Turn it on, save, then click "Check reply tracking". It reports how many messages it found.</p>
                     </div>
                   </details>
@@ -582,7 +582,7 @@
           </article>
           <article class="card guide-card">
             <h3>Reply tracking</h3>
-            <p><span class="help-label">What it does</span>Checks a sending account's inbox and marks matching recipients as Replied or Bounced. Gmail accounts can use Gmail push. Other accounts use IMAP IDLE on a long-running server, or polling as a fallback. Polling still works when push or IDLE is off.</p>
+            <p><span class="help-label">What it does</span>Checks a sending account's inbox and marks matching recipients as Replied or Bounced. It checks the inbox every few minutes, or instantly where the server supports live updates.</p>
             <p class="guide-where"><span class="help-label">Where to find it</span>Email accounts → open an account → Reply tracking tab. You can also turn it on in the account wizard under "Track replies automatically". The Dashboard Feature availability card shows the current method and the reason if it is off.</p>
             <p class="guide-step-label">How to test</p>
             <ol>
