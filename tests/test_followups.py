@@ -525,3 +525,68 @@ def test_followup_keeps_original_sender(monkeypatch):
     claim = outreach.claim_due()[0]
     assert claim["sender"]["id"] == "snd_1"
     assert state["recipients"][0]["sender_id"] == "snd_1"
+
+
+def test_campaign_cap_counts_followups_and_replied_sends(monkeypatch):
+    state = _state(
+        followups=[{"delay_days": 1, "template_id": "tpl_f1"}], daily_limit=3
+    )
+    state["recipients"] = [
+        # Initial (3h ago) plus follow-up (1h ago): two sends, one sent_at.
+        _recipient(
+            id="rcp_a",
+            email="a@example.com",
+            status="awaiting_followup",
+            sent_at=_at(hours=-1),
+            send_stamps=[_at(hours=-3), _at(hours=-1)],
+            followup_step=1,
+            next_followup_at=_at(days=5),
+            message_id="<a@example.com>",
+        ),
+        # Sent, then replied: no longer in SENT_STATUSES but the mail went out.
+        _recipient(
+            id="rcp_b",
+            email="b@example.com",
+            status="replied",
+            sent_at=_at(hours=-2),
+            sequence_complete=True,
+        ),
+        _recipient(id="rcp_c", email="c@example.com", status="scheduled",
+                   scheduled_at=_at(minutes=-1)),
+    ]
+    _wire(monkeypatch, state)
+
+    assert outreach.claim_due() == []
+
+    state["campaigns"][0]["daily_limit"] = 4
+    assert len(outreach.claim_due()) == 1
+
+
+def test_followup_waits_for_random_gap_after_any_send(monkeypatch):
+    state = _state(followups=[{"delay_days": 1, "template_id": "tpl_f1"}])
+    state["recipients"] = [
+        _recipient(
+            id=f"rcp_{n}",
+            email=f"lead{n}@example.com",
+            status="awaiting_followup",
+            sent_at=_at(days=-2),
+            message_id=f"<p{n}@example.com>",
+            thread_references=[f"<p{n}@example.com>"],
+            next_followup_at=_at(minutes=-1),
+            subject="Original subject",
+        )
+        for n in (1, 2)
+    ]
+    clock, captured = _wire(monkeypatch, state)
+
+    outreach.process_queue(max_sends=1)
+    assert len(captured) == 1
+    gate = datetime.fromisoformat(state["campaigns"][0]["next_send_not_before"])
+    assert gate == NOW + timedelta(minutes=1)
+
+    outreach.process_queue(max_sends=1)
+    assert len(captured) == 1
+
+    clock["now"] = NOW + timedelta(minutes=2)
+    outreach.process_queue(max_sends=1)
+    assert len(captured) == 2

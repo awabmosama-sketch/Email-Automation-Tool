@@ -513,15 +513,34 @@ def _sending_limits(state: dict[str, Any]) -> dict[str, int]:
     return limits
 
 
+SEND_STAMP_KEEP_HOURS = 48
+
+
+def _send_times(recipients: list[dict[str, Any]]) -> list[datetime]:
+    """Every successful send time (initial and follow-up) for cap accounting.
+
+    ``sent_at`` only holds a row's latest send, so follow-ups would hide the
+    earlier ones; ``send_stamps`` keeps each. Rows from before that field fall
+    back to ``sent_at``. Replied rows still count: the mail was sent.
+    """
+    times: list[datetime] = []
+    for recipient in recipients:
+        raw = set(recipient.get("send_stamps") or [])
+        if recipient.get("sent_at") and recipient.get("status") in (
+            SENT_STATUSES | {REPLIED_STATUS}
+        ):
+            raw.add(recipient["sent_at"])
+        for value in raw:
+            parsed = _parse_dt(value)
+            if parsed:
+                times.append(parsed)
+    return times
+
+
 def _sending_usage(state: dict[str, Any], now: datetime | None = None) -> dict[str, int]:
     """Counts successful campaign sends in the rolling hour and the UTC day."""
     moment = now or _now()
-    stamps = [
-        _parse_dt(recipient.get("sent_at"))
-        for recipient in state["recipients"]
-        if recipient.get("status") in SENT_STATUSES
-    ]
-    stamps = [stamp for stamp in stamps if stamp]
+    stamps = _send_times(state["recipients"])
     return {
         "sent_last_hour": sum(1 for stamp in stamps if stamp > moment - timedelta(hours=1)),
         "sent_today": sum(1 for stamp in stamps if stamp.date() == moment.date()),
@@ -890,13 +909,9 @@ def _sender_caps_allow(
     if not hourly_cap and not daily_cap:
         return True
     sender_id = sender.get("id")
-    stamps = [
-        _parse_dt(recipient.get("sent_at"))
-        for recipient in state["recipients"]
-        if recipient.get("sender_id") == sender_id
-        and recipient.get("status") in SENT_STATUSES
-    ]
-    stamps = [stamp for stamp in stamps if stamp]
+    stamps = _send_times(
+        [item for item in state["recipients"] if item.get("sender_id") == sender_id]
+    )
     if hourly_cap and sum(1 for stamp in stamps if stamp > now - timedelta(hours=1)) >= hourly_cap:
         return False
     if daily_cap:
@@ -1215,12 +1230,7 @@ def claim_due(
                         now,
                     )
 
-            sent_stamps = [
-                _parse_dt(recipient.get("sent_at"))
-                for recipient in recipients
-                if recipient.get("status") in SENT_STATUSES
-            ]
-            sent_stamps = [stamp for stamp in sent_stamps if stamp]
+            sent_stamps = _send_times(recipients)
             tz = _timezone(campaign)
             today = now.astimezone(tz).date()
             hour_count = sum(1 for stamp in sent_stamps if stamp > now - timedelta(hours=1))
@@ -1235,6 +1245,8 @@ def claim_due(
             # and initial sends share one claim path, so every send consumes the
             # same campaign/sender budget and pacing.
             candidates: list[tuple[datetime, dict[str, Any], bool]] = []
+            # Follow-ups wait out the same random gap as initial sends.
+            pace_gate = _parse_dt(campaign.get("next_send_not_before"))
             for recipient in recipients:
                 if recipient.get("sequence_complete"):
                     continue
@@ -1277,6 +1289,8 @@ def claim_due(
                     )
                     continue
                 if status_now not in SENT_STATUSES:
+                    continue
+                if pace_gate and pace_gate > now:
                     continue
                 candidates.append((next_at, recipient, True))
 
@@ -1556,6 +1570,12 @@ def finish_send(
         recipient["error"] = "" if reply_detected else (error or "")[:500]
         if status in SENT_STATUSES:
             recipient["sent_at"] = _iso(now)
+            cutoff = now - timedelta(hours=SEND_STAMP_KEEP_HOURS)
+            recipient["send_stamps"] = [
+                stamp
+                for stamp in (recipient.get("send_stamps") or [])
+                if (_parse_dt(stamp) or cutoff) > cutoff
+            ] + [_iso(now)]
         if subject:
             recipient["subject"] = subject[:300]
         if message_id:
@@ -1662,13 +1682,25 @@ def finish_send(
             for item in state["recipients"]
             if item.get("campaign_id") == campaign_id
         ]
+        pace_gate: datetime | None = None
+        if status in SENT_STATUSES and not reply_detected:
+            pace_gate = _next_send_time(campaign, now)
+            campaign["next_send_not_before"] = _iso(pace_gate)
+            for item in recipients:
+                scheduled_for = _parse_dt(item.get("scheduled_at"))
+                if (
+                    item.get("status") == "scheduled"
+                    and scheduled_for
+                    and scheduled_for < pace_gate
+                ):
+                    item["scheduled_at"] = _iso(pace_gate)
         if not any(item.get("status") == "scheduled" for item in recipients):
             queued = [
                 item for item in recipients if item.get("status") == "queued"
             ]
             queued.sort(key=lambda item: (item.get("created_at", ""), item.get("id", "")))
             if queued and campaign.get("status") == "running":
-                next_time = _next_send_time(campaign, now)
+                next_time = pace_gate or _next_send_time(campaign, now)
                 queued[0]["status"] = "scheduled"
                 queued[0]["scheduled_at"] = _iso(next_time)
                 queued[0]["updated_at"] = _iso(now)
