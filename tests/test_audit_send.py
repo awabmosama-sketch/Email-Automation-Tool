@@ -43,3 +43,21 @@ def test_fetch_table_uses_minted_token_not_client_email(monkeypatch):
         sheet_tab="Sheet1",
     )
     assert seen["bearer_token"] == "minted-token"
+
+
+def test_mark_recipient_enforces_campaign_id(monkeypatch):
+    import pytest
+
+    from backend import outreach
+    from tests.test_reply_tracking_v2 import _base_state, _recipient, _wire_memory
+
+    state = _base_state(recipients=[_recipient()])
+    _wire_memory(monkeypatch, state)
+
+    with pytest.raises(outreach.OutreachError) as exc:
+        outreach.mark_recipient("rcp_1", "bounced", "cmp_other")
+    assert exc.value.status_code == 404
+    assert state["recipients"][0]["status"] == "awaiting_followup"
+
+    assert outreach.mark_recipient("rcp_1", "bounced", "cmp_1")["ok"] is True
+    assert state["recipients"][0]["status"] == "bounced"

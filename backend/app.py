@@ -2014,7 +2014,9 @@ def set_recipient_status(
     request: Request,
 ) -> dict[str, Any]:
     enforce_rate_limit(request, "outreach:recipient-status", limit=60)
-    return outreach.mark_recipient(recipient_id, payload.status.strip().lower())
+    return outreach.mark_recipient(
+        recipient_id, payload.status.strip().lower(), campaign_id
+    )
 
 
 @app.post("/api/sheets/preview")

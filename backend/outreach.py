@@ -2954,7 +2954,9 @@ def overview() -> dict[str, Any]:
     }
 
 
-def mark_recipient(recipient_id: str, status: str) -> dict[str, Any]:
+def mark_recipient(
+    recipient_id: str, status: str, campaign_id: str = ""
+) -> dict[str, Any]:
     """Records inbox/spam feedback coming from a webhook or manual review."""
     allowed = {"inboxed", "spam_alert", "bounced", "sent", "failed", REPLIED_STATUS}
     if status not in allowed:
@@ -2963,6 +2965,8 @@ def mark_recipient(recipient_id: str, status: str) -> dict[str, Any]:
 
     def mutator(state: dict[str, Any]) -> dict[str, Any]:
         recipient = _require(state["recipients"], recipient_id, "Recipient")
+        if campaign_id and recipient.get("campaign_id") != campaign_id:
+            raise OutreachError("Recipient not found.", 404)
         if recipient.get("status") == DEDUPED_STATUS:
             return {"ok": True, "recipient": recipient}
         recipient["status"] = status
