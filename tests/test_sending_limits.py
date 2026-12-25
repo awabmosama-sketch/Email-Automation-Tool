@@ -130,3 +130,16 @@ def test_limits_appear_in_overview_with_usage(monkeypatch):
     assert overview["limits"] == {"hourly_limit": 4, "daily_limit": 20}
     assert overview["limits_usage"]["sent_last_hour"] == 1
     assert overview["limits_usage"]["sent_today"] == 1
+
+
+def test_overview_exposes_campaign_defaults_for_the_wizard(monkeypatch):
+    monkeypatch.setattr(outreach, "load_state", lambda: _state())
+
+    defaults = outreach.overview()["campaign_defaults"]
+
+    assert defaults == {
+        "hourly_limit": config.CAMPAIGN_DEFAULT_HOURLY_LIMIT,
+        "daily_limit": config.CAMPAIGN_DEFAULT_DAILY_LIMIT,
+        "delay_min_minutes": config.CAMPAIGN_DEFAULT_DELAY_MIN,
+        "delay_max_minutes": config.CAMPAIGN_DEFAULT_DELAY_MAX,
+    }

@@ -694,6 +694,11 @@ policy or missing DNS authentication.
 
 ## Known limitations
 
+- **Gmail push-only senders do not watch Spam.** Gmail API push/history sync only
+  follows the INBOX label, so a reply Gmail files as spam is missed unless the
+  sender also has IMAP enabled (IMAP polls the Junk/Spam folder). Open: decide
+  whether to add the SPAM label to the Gmail watch together with the reply-inbox
+  work.
 - **No OAuth.** Authentication is SMTP/IMAP with app passwords only. Microsoft 365
   disabled basic SMTP auth for Exchange Online, so Outlook/M365 senders are not
   offered; existing rows stay editable but cannot authenticate. Google Workspace

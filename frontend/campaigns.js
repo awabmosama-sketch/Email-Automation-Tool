@@ -69,6 +69,7 @@ const state = {
   preflight: null,
   totals: {},
   limits: {},
+  campaignDefaults: {},
   tab: "campaigns",
   editing: { campaign: null, template: null, sender: null, brand: null },
   mapping: {},
@@ -1150,6 +1151,7 @@ function renderOverview(data) {
 
   const limits = data.limits || {};
   state.limits = limits;
+  state.campaignDefaults = data.campaign_defaults || {};
   const hourlyInput = $("limit-hourly");
   const dailyInput = $("limit-daily");
   if (hourlyInput && limits.hourly_limit != null) hourlyInput.value = limits.hourly_limit;
@@ -1422,9 +1424,12 @@ function openCampaignModal(campaign = null) {
     campaign &&
       (campaign.use_ai || campaign.ai_prompt || campaign.unsubscribe_base_url || !campaign.auto_complete)
   );
+  const paceDefaults = state.campaignDefaults;
   $("campaign-pacing-advanced").open = Boolean(
     campaign &&
-      (campaign.hourly_limit || campaign.daily_limit || campaign.delay_min_minutes || campaign.delay_max_minutes)
+      ["hourly_limit", "daily_limit", "delay_min_minutes", "delay_max_minutes"].some(
+        (key) => campaign[key] != null && campaign[key] !== paceDefaults[key]
+      )
   );
   renderFollowupEditor(
     $("campaign-followups"),

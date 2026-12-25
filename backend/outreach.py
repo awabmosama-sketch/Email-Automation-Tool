@@ -2924,6 +2924,12 @@ def overview() -> dict[str, Any]:
             "spam_rate": round(counts["spam_alert"] / attempted * 100, 1) if attempted else 0.0,
         },
         "limits": dict(_sending_limits(state)),
+        "campaign_defaults": {
+            "hourly_limit": config.CAMPAIGN_DEFAULT_HOURLY_LIMIT,
+            "daily_limit": config.CAMPAIGN_DEFAULT_DAILY_LIMIT,
+            "delay_min_minutes": config.CAMPAIGN_DEFAULT_DELAY_MIN,
+            "delay_max_minutes": config.CAMPAIGN_DEFAULT_DELAY_MAX,
+        },
         "limits_usage": _sending_usage(state, now),
         "senders": [public_sender(sender) for sender in state["senders"]],
         "brands": state["brands"],
