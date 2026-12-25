@@ -680,18 +680,6 @@ input:focus, textarea:focus, select:focus {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
 
-/* ---------- Global page navigation ---------- */
-.topnav { display: flex; align-items: center; gap: 2px; flex-wrap: nowrap; min-width: 0; }
-.topnav a {
-  padding: 7px 10px;
-  border-radius: 8px;
-  color: var(--muted);
-  text-decoration: none;
-  font: 500 12.5px var(--display);
-  white-space: nowrap;
-}
-.topnav a:hover { color: var(--ink); background: var(--paper); }
-
 /* ---------- Progressive disclosure in the composer ---------- */
 .pitch-step { margin: -4px 0 0; }
 .pitch-panel > summary {
@@ -776,14 +764,6 @@ body::before { display: none; }
   font-family: "Plus Jakarta Sans", sans-serif;
 }
 .brand-text small { font: 11px var(--display); letter-spacing: 0; text-transform: none; color: var(--muted); }
-.topnav { gap: 2px; }
-.topnav a {
-  padding: 8px 11px;
-  border-radius: 7px;
-  color: var(--muted);
-  font: 500 13px var(--display);
-}
-.topnav a:hover { color: var(--ink); background: #1a1f26; }
 .topbar-actions { gap: 12px; }
 .account { color: var(--muted); }
 .avatar { background: var(--green-soft); color: var(--accent-text); }
@@ -1052,8 +1032,6 @@ textarea:focus-visible {
 @media (max-width: 1200px) {
   .page { padding: 20px 24px 36px; }
   .topbar { flex-wrap: wrap; }
-  .topnav { order: 3; width: 100%; overflow-x: auto; flex-wrap: nowrap; padding-bottom: 3px; }
-  .topnav a { flex: 0 0 auto; }
   .topbar-actions { margin-left: auto; }
   .layout { grid-template-columns: minmax(0, 1fr); }
   .sidebar { position: static; max-height: none; }
@@ -1063,8 +1041,6 @@ textarea:focus-visible {
 @media (max-width: 640px) {
   .page { padding: 14px 14px 28px; }
   .topbar { gap: 12px; }
-  .topnav { overflow-x: auto; flex-wrap: nowrap; padding-bottom: 3px; }
-  .topnav a { flex: 0 0 auto; padding: 8px 10px; }
   .topbar-actions { width: 100%; justify-content: space-between; margin-left: 0; }
   .account-email { max-width: 150px; }
   .page-head { padding: 30px 0 22px; }

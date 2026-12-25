@@ -77,7 +77,7 @@ async function api(path, options = {}) {
   const response = await fetch(path, config);
 
   if (response.status === 401) {
-    window.location.assign("/login");
+    window.location.assign("/login?next=/composer");
     throw new Error("Your session expired. Please sign in again.");
   }
 
@@ -285,7 +285,7 @@ async function initAuth() {
     state.auth = { enabled: me.auth_enabled, email: me.email || "" };
 
     if (me.auth_enabled && !me.authenticated) {
-      window.location.assign("/login");
+      window.location.assign("/login?next=/composer");
       return false;
     }
 
