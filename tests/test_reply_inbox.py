@@ -89,3 +89,56 @@ def test_inbox_must_track_replies_and_is_protected(monkeypatch):
     with pytest.raises(outreach.OutreachError) as error:
         outreach.delete_sender("snd_inbox")
     assert error.value.status_code == 409
+
+
+def test_send_snapshots_resolved_inbox(monkeypatch):
+    state = _inbox_state()
+    state["recipients"] = [
+        _recipient(status="queued", sent_at=None, message_id="", thread_references=[],
+                   scheduled_at=outreach._iso(NOW), next_followup_at=None)
+    ]
+    _wire(monkeypatch, state)
+    monkeypatch.setattr(outreach, "send_account_email", lambda *a, **k: (True, "", "sent"))
+    outreach.process_queue(max_sends=1)
+    assert state["recipients"][0]["reply_inbox_sender_id"] == "snd_inbox"
+
+    own = _inbox_state()
+    own["senders"][0]["reply_inbox_sender_id"] = ""
+    own["recipients"] = [
+        _recipient(status="queued", sent_at=None, message_id="", thread_references=[],
+                   scheduled_at=outreach._iso(NOW), next_followup_at=None)
+    ]
+    _wire(monkeypatch, own)
+    outreach.process_queue(max_sends=1)
+    assert own["recipients"][0]["reply_inbox_sender_id"] == "snd_1"
+
+
+def test_snapshot_survives_later_link_change(monkeypatch):
+    state = _inbox_state()
+    state["recipients"][0]["reply_inbox_sender_id"] = "snd_inbox"
+    state["senders"][0]["reply_inbox_sender_id"] = ""
+    _wire(monkeypatch, state, messages=[_message(in_reply_to="", references="")])
+
+    reply_tracker.imap_poll_once()
+
+    assert state["recipients"][0]["status"] == "replied"
+
+
+def test_snapshot_pointing_elsewhere_is_not_tracked_here(monkeypatch):
+    state = _inbox_state()
+    state["recipients"][0]["reply_inbox_sender_id"] = "snd_1"
+    _wire(monkeypatch, state, messages=[_message(in_reply_to="", references="")])
+
+    reply_tracker.imap_poll_once()
+
+    assert state["recipients"][0]["status"] != "replied"
+
+
+def test_legacy_recipient_without_snapshot_uses_current_link(monkeypatch):
+    state = _inbox_state()
+    assert "reply_inbox_sender_id" not in state["recipients"][0]
+    _wire(monkeypatch, state, messages=[_message(in_reply_to="", references="")])
+
+    reply_tracker.imap_poll_once()
+
+    assert state["recipients"][0]["status"] == "replied"

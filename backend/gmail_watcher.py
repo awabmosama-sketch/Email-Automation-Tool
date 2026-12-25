@@ -138,11 +138,27 @@ def is_push_active(sender: dict[str, Any], now: datetime | None = None) -> bool:
     return expires_at > moment
 
 
+def watch_labels_changed(sender: dict[str, Any]) -> bool:
+    """True when the registered watch labels differ from the configured ones.
+
+    Watches created before labels were recorded count as changed, so they are
+    re-registered once on the next scheduler tick.
+    """
+    registered = sender.get("gmail_watch_active_labels")
+    if not isinstance(registered, list):
+        return True
+    return sorted(str(label) for label in registered) != sorted(
+        _labels_for_sender(sender)
+    )
+
+
 def watch_needs_renewal(sender: dict[str, Any], now: datetime | None = None) -> bool:
     """True when the watch is missing, inactive, or nearing expiry."""
     if not is_gmail_push_eligible(sender):
         return False
     if sender.get("gmail_watch_status") != "active":
+        return True
+    if watch_labels_changed(sender):
         return True
     expires_at = parse_watch_expiration(sender.get("gmail_watch_expiration"))
     if expires_at is None:
@@ -198,6 +214,7 @@ def _record_watch_state(
     history_id: str | None = None,
     topic: str | None = None,
     error: str | None = None,
+    labels: list[str] | None = None,
 ) -> None:
     now_iso = outreach._iso()
 
@@ -211,6 +228,8 @@ def _record_watch_state(
             sender["gmail_watch_expiration"] = expiration
         if topic is not None:
             sender["gmail_pubsub_topic"] = topic
+        if labels is not None:
+            sender["gmail_watch_active_labels"] = list(labels)
         if history_id and not sender.get("gmail_history_id"):
             sender["gmail_history_id"] = str(history_id)
         sender["gmail_last_error"] = error
@@ -288,6 +307,7 @@ def start_watch(
         history_id=history_id,
         topic=topic,
         error=None,
+        labels=labels,
     )
     logger.info(
         "Gmail watch active for sender %s (topic=%s labels=%s expires_at=%s history_id=%s)",
@@ -413,6 +433,7 @@ def sync_history(
         token = get_access_token(sender)
         labels = _labels_for_sender(sender)
         label_id = labels[0] if len(labels) == 1 else None
+        wanted_labels = set(labels)
         history_items, latest_history_id = _fetch_history_records(
             token, start_history_id, label_id=label_id
         )
@@ -443,6 +464,14 @@ def sync_history(
     for record in history_items:
         for added in record.get("messagesAdded") or []:
             msg = added.get("message") or {}
+            msg_labels = msg.get("labelIds")
+            if (
+                label_id is None
+                and wanted_labels
+                and isinstance(msg_labels, list)
+                and not wanted_labels.intersection(msg_labels)
+            ):
+                continue
             msg_id = str(msg.get("id") or "").strip()
             if msg_id and msg_id not in seen_ids:
                 seen_ids.add(msg_id)

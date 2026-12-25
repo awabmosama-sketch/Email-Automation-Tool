@@ -213,7 +213,7 @@ def test_gmail_watch_registers_persists_expiry_and_renews_before_7d(monkeypatch)
     assert calls[0]["url"].endswith("/users/me/watch")
     assert calls[0]["body"] == {
         "topicName": "projects/demo/topics/gmail-replies",
-        "labelIds": ["INBOX"],
+        "labelIds": ["INBOX", "SPAM"],
     }
     sender = state["senders"][0]
     assert sender["gmail_watch_status"] == "active"
@@ -1012,3 +1012,109 @@ def test_durable_cancellation_persists_across_restart(monkeypatch, tmp_path):
     clock["now"] = NOW + timedelta(days=5)
     outreach.process_queue(max_sends=5)
     assert len(sent_messages) == 1  # No follow-up or secondary email ever sent!
+
+
+_GMAIL_SENDER = {
+    "provider": "gmail",
+    "host": "smtp.gmail.com",
+    "email": "rep@gmail.com",
+    "username": "rep@gmail.com",
+    "oauth_token": "tok-123",
+    "gmail_push_enabled": True,
+    "gmail_pubsub_topic": "projects/demo/topics/gmail-replies",
+}
+
+
+def test_gmail_default_watch_labels_include_spam():
+    assert config.GMAIL_WATCH_LABELS == ["INBOX", "SPAM"]
+
+
+def test_gmail_watch_with_old_labels_is_reregistered_once_on_startup(monkeypatch):
+    state = _base_state(
+        sender_overrides={
+            **_GMAIL_SENDER,
+            "gmail_watch_status": "active",
+            "gmail_watch_expiration": _iso(days=6),
+            "gmail_watch_active_labels": ["INBOX"],
+            "gmail_history_id": "1001",
+        }
+    )
+    _wire_memory(monkeypatch, state)
+    monkeypatch.setattr(config, "GMAIL_PUSH_ENABLED", True)
+    calls = []
+    expiry_ms = int((NOW + timedelta(days=7)).timestamp() * 1000)
+
+    def fake_post(url, *, headers=None, json_body=None, form_data=None):
+        calls.append(json_body)
+        return 200, {"historyId": "2000", "expiration": str(expiry_ms)}
+
+    monkeypatch.setattr(gmail_watcher, "_http_post", fake_post)
+
+    first = gmail_watcher.renew_due_watches()
+    second = gmail_watcher.renew_due_watches()
+
+    assert first["snd_1"]["ok"] is True and "skipped" not in first["snd_1"]
+    assert calls[0]["labelIds"] == ["INBOX", "SPAM"]
+    assert state["senders"][0]["gmail_watch_active_labels"] == ["INBOX", "SPAM"]
+    assert second["snd_1"].get("skipped") is True
+    assert len(calls) == 1
+
+
+def _history_sync(monkeypatch, added, recipient):
+    state = _base_state(
+        sender_overrides={
+            **_GMAIL_SENDER,
+            "gmail_watch_status": "active",
+            "gmail_watch_expiration": _iso(days=6),
+            "gmail_watch_active_labels": ["INBOX", "SPAM"],
+            "gmail_history_id": "1001",
+        },
+        recipients=[recipient],
+    )
+    message_id_store.record_sent_message(
+        state,
+        message_id="<sent-1@example.com>",
+        recipient_id="rcp_1",
+        campaign_id="cmp_1",
+        sender_id="snd_1",
+        email="lead@example.com",
+    )
+    _wire_memory(monkeypatch, state)
+    raw = _raw_rfc822(
+        message_id="<spam-reply@example.com>",
+        from_addr="lead@example.com",
+        in_reply_to="<sent-1@example.com>",
+        references="<sent-1@example.com>",
+    )
+    fetched = []
+
+    def fake_get(url, *, headers=None, params=None):
+        if url.endswith("/users/me/history"):
+            assert "labelId" not in params
+            return 200, {"historyId": "1005", "history": [{"messagesAdded": added}]}
+        fetched.append(url.rsplit("/", 1)[-1])
+        return 200, {"id": "x", "raw": _b64url(raw)}
+
+    monkeypatch.setattr(gmail_watcher, "_http_get", fake_get)
+    result = gmail_watcher.sync_history(state["senders"][0], incoming_history_id="1005")
+    return result, fetched
+
+
+def test_gmail_history_sync_keeps_inbox_and_spam_and_drops_sent(monkeypatch):
+    recipient = _recipient()
+    added = [
+        {"message": {"id": "m_sent", "labelIds": ["SENT"]}},
+        {"message": {"id": "m_inbox", "labelIds": ["INBOX", "UNREAD"]}},
+        {"message": {"id": "m_spam", "labelIds": ["SPAM"]}},
+    ]
+    _, fetched = _history_sync(monkeypatch, added, recipient)
+    assert fetched == ["m_inbox", "m_spam"]
+
+
+def test_gmail_reply_filed_as_spam_marks_recipient_replied(monkeypatch):
+    recipient = _recipient()
+    added = [{"message": {"id": "m_spam", "labelIds": ["SPAM"]}}]
+    result, _ = _history_sync(monkeypatch, added, recipient)
+    assert result["replied"] == 1
+    assert recipient["status"] == "replied"
+    assert recipient["sequence_complete"] is True
