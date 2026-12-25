@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import imaplib
 import logging
+import re
 import select
 import socket
 import ssl
@@ -32,6 +33,13 @@ logger = logging.getLogger("email-automation.imap-idle")
 IMAP_IDLE_SOCKET_TIMEOUT = 30
 MAX_IDLE_REFRESH_SECONDS = 29 * 60  # RFC 2177 hard limit
 _WAIT_SLICE_SECONDS = 1.0
+
+
+def quote_mailbox(name: str) -> str:
+    """Quotes a mailbox name for SELECT; imaplib does not do it for us."""
+    if re.fullmatch(r"[A-Za-z0-9_./-]+", name):
+        return name
+    return '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def _open_imap_client(sender: dict[str, Any]) -> imaplib.IMAP4:
@@ -95,6 +103,7 @@ def _send_done(client: Any, tag: bytes) -> None:
             raise ConnectionError("IMAP server closed connection on DONE.")
         if line.startswith(tag):
             return
+    raise ConnectionError("IMAP server did not acknowledge DONE in time.")
 
 
 def _wait_for_exists(
@@ -229,7 +238,7 @@ class ImapIdleWorker:
 
         Returns the termination reason (``"stop"``, ``"eof"``, ``"unsupported"``).
         """
-        status, _ = client.select(self.folder, readonly=True)
+        status, _ = client.select(quote_mailbox(self.folder), readonly=True)
         if status != "OK":
             raise imaplib.IMAP4.error(f"Could not SELECT folder {self.folder!r}.")
         if not _server_supports_idle(client):
@@ -294,8 +303,11 @@ class ImapIdleWorker:
                     if self._stop.wait(self.backoff_max):
                         return
                     continue
-                # Clean session drop: reset backoff briefly and reconnect.
+                # Clean session drop: reconnect after the minimum backoff, not in a tight loop.
                 backoff = self.backoff_min
+                self._set_active(False, "IMAP connection dropped; reconnecting.")
+                if self._stop.wait(backoff):
+                    return
             except (
                 imaplib.IMAP4.error,
                 OSError,
@@ -432,6 +444,11 @@ class ImapIdleManager:
 
         for worker in to_stop:
             worker.stop()
+        with self._lock:
+            # stop() reports inactive; drop that entry so a removed folder cannot
+            # keep is_active() false for the sender's remaining workers.
+            for worker in to_stop:
+                self._status.pop((worker.sender_id, worker.folder), None)
         for worker in to_start:
             worker.start()
 
@@ -441,3 +458,5 @@ class ImapIdleManager:
             self._workers.clear()
         for worker in workers:
             worker.stop()
+        with self._lock:
+            self._status.clear()

@@ -22,7 +22,6 @@ import base64
 import json
 import logging
 import threading
-import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -478,10 +477,12 @@ def sync_history(
                 added_ids.append(msg_id)
 
     parsed_messages: list[dict[str, Any]] = []
+    fetch_errors = 0
     for msg_id in added_ids:
         try:
             raw_bytes = _fetch_raw_message(token, msg_id)
         except Exception as error:
+            fetch_errors += 1
             logger.warning(
                 "Could not fetch Gmail message %s for sender %s: %s",
                 msg_id,
@@ -504,9 +505,12 @@ def sync_history(
         sender_id,
         parsed_messages,
         source="gmail_push",
-        history_id=new_cursor,
+        # Hold the cursor when a fetch failed so the next sync retries it
+        # (already-processed messages are deduplicated by Message-ID).
+        history_id=None if fetch_errors else new_cursor,
         update_imap_status=False,
     )
+    counts["errors"] += fetch_errors
     counts["history_id"] = new_cursor
     counts["fetched"] = len(parsed_messages)
     return counts
@@ -643,8 +647,6 @@ class GmailWatchScheduler:
                 logger.exception("Gmail watch renewal tick failed")
             if self._stop.wait(config.GMAIL_WATCH_CHECK_INTERVAL_SECONDS):
                 break
-        # Prevent unused-import warning when time is referenced by subclasses/tests.
-        _ = time.monotonic
 
 
 _scheduler = GmailWatchScheduler()

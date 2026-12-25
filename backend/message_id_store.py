@@ -94,20 +94,21 @@ def thread_index_guid_prefix(value: Any) -> str:
     if not raw:
         return ""
     compact = re.sub(r"\s+", "", raw)
-    # Base64 decode attempt first (standard RFC/MS-OXOMSG Thread-Index header).
-    try:
-        padded = compact + "=" * (-len(compact) % 4)
-        decoded = base64.b64decode(padded, validate=True)
-        if len(decoded) >= _THREAD_INDEX_BASE_BYTES:
-            return decoded[:_THREAD_INDEX_BASE_BYTES].hex().lower()
-    except Exception:
-        pass
-    # Fallback: hex-encoded conversationIndex (e.g. Microsoft Graph / gateways).
+    # Hex first: a 44+ char hex string is also valid base64 and would decode to
+    # the wrong bytes.
     hex_candidate = compact.replace("-", "").lower()
     if len(hex_candidate) >= _THREAD_INDEX_BASE_BYTES * 2 and re.fullmatch(
         r"[0-9a-f]+", hex_candidate
     ):
         return hex_candidate[: _THREAD_INDEX_BASE_BYTES * 2]
+    # Standard RFC/MS-OXOMSG Thread-Index header (base64).
+    try:
+        padded = compact + "=" * (-len(compact) % 4)
+        decoded = base64.b64decode(padded, validate=True)
+        if len(decoded) >= _THREAD_INDEX_BASE_BYTES:
+            return decoded[:_THREAD_INDEX_BASE_BYTES].hex().lower()
+    except ValueError:
+        pass
     return ""
 
 
