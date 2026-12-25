@@ -760,7 +760,11 @@ def login_page(request: Request):
         return RedirectResponse("/", status_code=303)
     if _session_email(request):
         next_url = request.query_params.get("next") or "/"
-        if next_url.startswith("//") or not next_url.startswith("/"):
+        if (
+            next_url.startswith("//")
+            or not next_url.startswith("/")
+            or "\\" in next_url
+        ):
             next_url = "/"
         return RedirectResponse(next_url, status_code=303)
     return FileResponse(LOGIN_FILE)
@@ -1094,7 +1098,7 @@ def create_company(request: CompanyCreateRequest) -> dict[str, Any]:
             signature=request.signature,
         )
     except Exception as err:
-        raise HTTPException(status_code=400, detail=str(err))
+        raise HTTPException(status_code=400, detail=str(err)) from err
 
     return {
         "message": f"Company '{name}' added successfully.",
@@ -2010,7 +2014,9 @@ def set_recipient_status(
     request: Request,
 ) -> dict[str, Any]:
     enforce_rate_limit(request, "outreach:recipient-status", limit=60)
-    return outreach.mark_recipient(recipient_id, payload.status.strip().lower())
+    return outreach.mark_recipient(
+        recipient_id, payload.status.strip().lower(), campaign_id
+    )
 
 
 @app.post("/api/sheets/preview")
@@ -2040,39 +2046,33 @@ def queue_wake(background: BackgroundTasks) -> dict[str, Any]:
     return {"ok": True, **decision}
 
 
-@app.get("/api/queue/tick")
-@app.post("/api/queue/tick")
-def queue_tick(request: Request) -> dict[str, Any]:
+def _require_scheduler_or_session(request: Request) -> None:
     if (
         config.auth_enabled()
         and not _scheduler_authorized(request)
         and not _session_email(request)
     ):
         raise HTTPException(status_code=401, detail="Authentication required.")
+
+
+@app.get("/api/queue/tick")
+@app.post("/api/queue/tick")
+def queue_tick(request: Request) -> dict[str, Any]:
+    _require_scheduler_or_session(request)
     return outreach.process_queue(max_sends=config.QUEUE_MAX_PER_TICK)
 
 
 @app.get("/api/replies/tick")
 @app.post("/api/replies/tick")
 def replies_tick(request: Request) -> dict[str, Any]:
-    if (
-        config.auth_enabled()
-        and not _scheduler_authorized(request)
-        and not _session_email(request)
-    ):
-        raise HTTPException(status_code=401, detail="Authentication required.")
+    _require_scheduler_or_session(request)
     return reply_tracker.imap_poll_once()
 
 
 @app.post("/api/replies/check")
 def replies_check(request: Request) -> dict[str, Any]:
     """Runs one reply pass for every reply-tracking sender and reports results."""
-    if (
-        config.auth_enabled()
-        and not _scheduler_authorized(request)
-        and not _session_email(request)
-    ):
-        raise HTTPException(status_code=401, detail="Authentication required.")
+    _require_scheduler_or_session(request)
     return reply_tracker.check_replies()
 
 
@@ -2091,12 +2091,7 @@ async def gmail_push_webhook(request: Request) -> dict[str, Any]:
 @app.post("/api/replies/gmail-watch/renew")
 def renew_gmail_watches(request: Request) -> dict[str, Any]:
     """Triggers immediate Gmail users.watch registration/renewal."""
-    if (
-        config.auth_enabled()
-        and not _scheduler_authorized(request)
-        and not _session_email(request)
-    ):
-        raise HTTPException(status_code=401, detail="Authentication required.")
+    _require_scheduler_or_session(request)
     return {"ok": True, "watches": gmail_watcher.renew_due_watches()}
 
 

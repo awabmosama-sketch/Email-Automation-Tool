@@ -23,12 +23,12 @@ if LLM_PROVIDER not in {"groq", "anthropic"}:
 if LLM_PROVIDER == "anthropic":
     if not ANTHROPIC_API_KEY:
         raise ValueError("ANTHROPIC_API_KEY missing in .env")
-    client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+    client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY, timeout=60.0)
     MODEL = os.getenv("ANTHROPIC_MODEL", "claude-3-5-sonnet-20241022")
 else:
     if not GROQ_API_KEY:
         raise ValueError("GROQ_API_KEY missing in .env")
-    client = Groq(api_key=GROQ_API_KEY)
+    client = Groq(api_key=GROQ_API_KEY, timeout=60.0)
     MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
 

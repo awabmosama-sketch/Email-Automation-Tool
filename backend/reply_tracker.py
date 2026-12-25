@@ -21,7 +21,7 @@ from email.utils import parseaddr, parsedate_to_datetime
 from typing import Any
 
 from . import config, gmail_watcher, outreach, reply_processor
-from .imap_idle_watcher import ImapIdleManager
+from .imap_idle_watcher import ImapIdleManager, quote_mailbox
 
 logger = logging.getLogger("email-automation.reply-tracker")
 
@@ -77,10 +77,6 @@ def _decode_header(value: Any) -> str:
         return str(value).strip()
 
 
-def _collapse(text: str, limit: int = 200) -> str:
-    return re.sub(r"\s+", " ", text or "").strip()[:limit]
-
-
 def _plain_text_body(message: email.message.Message) -> str:
     parts = message.walk() if message.is_multipart() else [message]
     for part in parts:
@@ -93,9 +89,9 @@ def _plain_text_body(message: email.message.Message) -> str:
             continue
         charset = part.get_content_charset() or "utf-8"
         try:
-            return _collapse(payload.decode(charset, "replace"))
+            return reply_processor._collapse(payload.decode(charset, "replace"))
         except LookupError:
-            return _collapse(payload.decode("utf-8", "replace"))
+            return reply_processor._collapse(payload.decode("utf-8", "replace"))
     return ""
 
 
@@ -194,10 +190,6 @@ def parse_raw_message(uid: int, raw: bytes) -> dict[str, Any]:
     }
 
 
-# Backwards-compatible alias for existing callers/tests.
-_parse_message = parse_raw_message
-
-
 # ---------------------------------------------------------------------------
 # IMAP transport
 # ---------------------------------------------------------------------------
@@ -213,12 +205,6 @@ SPAM_FOLDER_NAMES = (
     "bulk mail",
 )
 _LIST_LINE = re.compile(rb'\((?P<flags>[^)]*)\)\s+(?:"(?P<delim>[^"]*)"|NIL)\s+(?P<name>.+)$')
-
-
-def _quote_mailbox(name: str) -> str:
-    if re.fullmatch(r"[A-Za-z0-9_./-]+", name):
-        return name
-    return '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def _find_spam_folder(client: imaplib.IMAP4) -> str | None:
@@ -295,7 +281,7 @@ def _imap_fetch(
                 mailbox = _find_spam_folder(client) or ""
                 if not mailbox:
                     return []
-            status, _ = client.select(_quote_mailbox(mailbox), readonly=True)
+            status, _ = client.select(quote_mailbox(mailbox), readonly=True)
             if status != "OK":
                 raise ImapProtocolError(f"{mailbox} could not be selected.")
             seen_validity = _uidvalidity(client)
@@ -336,6 +322,8 @@ def _imap_fetch(
                 status, fetched = client.uid("fetch", str(uid), "(BODY.PEEK[])")
             except imaplib.IMAP4.error as error:
                 raise ImapProtocolError(_error_text(error)) from error
+            except (OSError, ssl.SSLError, socket.timeout) as error:
+                raise ImapConnectionError(_error_text(error)) from error
             if status != "OK":
                 raise ImapProtocolError(f"Could not fetch UID {uid}.")
             raw = None
@@ -379,22 +367,6 @@ def _fetch_messages_for_folder(
 def _lock_for(sender_id: str) -> threading.Lock:
     with _sender_locks_guard:
         return _sender_locks.setdefault(sender_id, threading.Lock())
-
-
-def _recipients_for_sender(
-    state: dict[str, Any], sender: dict[str, Any]
-) -> list[dict[str, Any]]:
-    return reply_processor._recipients_for_sender(state, sender)
-
-
-def _apply_message(
-    state: dict[str, Any],
-    sender: dict[str, Any],
-    recipients: list[dict[str, Any]],
-    message: dict[str, Any],
-    now,
-) -> str:
-    return reply_processor.apply_message(state, sender, recipients, message, now)
 
 
 def _apply_messages(sender_id: str, messages: list[dict]) -> dict[str, int]:
@@ -461,7 +433,8 @@ def _poll_sender(
         return {"processed": 0, "errors": 1}
     except Exception as error:  # noqa: BLE001 - a bad sender must not stop the poll
         logger.exception("Unexpected IMAP failure for sender %s", sender_id)
-        _record_error_if(record_errors, 
+        _record_error_if(
+            record_errors,
             sender_id,
             f"Unexpected IMAP failure: {error.__class__.__name__}",
             "protocol",
@@ -481,7 +454,9 @@ def _poll_sender(
         )
     except Exception:  # noqa: BLE001 - state write failure is per-sender
         logger.exception("Could not apply IMAP messages for sender %s", sender_id)
-        _record_error_if(record_errors, sender_id, "Could not save IMAP reply state.", "protocol")
+        _record_error_if(
+            record_errors, sender_id, "Could not save IMAP reply state.", "protocol"
+        )
         return {"processed": 0, "errors": 1}
 
 
@@ -594,7 +569,7 @@ def poll_due_senders(*, force: bool = False) -> dict[str, Any]:
             continue
         lock = _lock_for(sender_id)
         if not lock.acquire(blocking=False):
-            results[sender_id] = {"processed": 0, "errors": 1, "skipped": 1}
+            results[sender_id] = {"processed": 0, "errors": 0, "skipped": 1}
             continue
         try:
             # For Gmail senders with an active watch + history cursor, run the
@@ -605,16 +580,18 @@ def poll_due_senders(*, force: bool = False) -> dict[str, Any]:
                 and gmail_watcher.is_gmail_push_eligible(sender)
                 and sender.get("gmail_history_id")
             ):
-                gmail_res = gmail_watcher.sync_history(sender)
+                try:
+                    gmail_res = gmail_watcher.sync_history(sender)
+                except Exception:  # noqa: BLE001 - one bad sender must not stop the pass
+                    logger.exception("Gmail history sync crashed for sender %s", sender_id)
+                    gmail_res = {"processed": 0, "errors": 1}
                 if not sender.get("imap_enabled"):
                     results[sender_id] = gmail_res
                     continue
                 imap_res = _poll_all_folders(sender, source="imap_poll")
                 results[sender_id] = {
-                    "processed": int(gmail_res.get("processed", 0))
-                    + int(imap_res.get("processed", 0)),
-                    "errors": int(gmail_res.get("errors", 0))
-                    + int(imap_res.get("errors", 0)),
+                    key: int(gmail_res.get(key, 0)) + int(imap_res.get(key, 0))
+                    for key in ("seen", "processed", "replied", "errors")
                 }
                 continue
             results[sender_id] = _poll_all_folders(sender)

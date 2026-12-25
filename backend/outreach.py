@@ -915,8 +915,9 @@ def _sender_caps_allow(
     if hourly_cap and sum(1 for stamp in stamps if stamp > now - timedelta(hours=1)) >= hourly_cap:
         return False
     if daily_cap:
-        local_today = now.astimezone(_timezone({"timezone": sender.get("timezone") or "UTC"})).date()
-        todays = [stamp for stamp in stamps if stamp.astimezone(_timezone({"timezone": sender.get("timezone") or "UTC"})).date() == local_today]
+        zone = _timezone({"timezone": sender.get("timezone") or "UTC"})
+        local_today = now.astimezone(zone).date()
+        todays = [stamp for stamp in stamps if stamp.astimezone(zone).date() == local_today]
         if len(todays) >= daily_cap:
             return False
     return True
@@ -2953,7 +2954,9 @@ def overview() -> dict[str, Any]:
     }
 
 
-def mark_recipient(recipient_id: str, status: str) -> dict[str, Any]:
+def mark_recipient(
+    recipient_id: str, status: str, campaign_id: str = ""
+) -> dict[str, Any]:
     """Records inbox/spam feedback coming from a webhook or manual review."""
     allowed = {"inboxed", "spam_alert", "bounced", "sent", "failed", REPLIED_STATUS}
     if status not in allowed:
@@ -2962,6 +2965,8 @@ def mark_recipient(recipient_id: str, status: str) -> dict[str, Any]:
 
     def mutator(state: dict[str, Any]) -> dict[str, Any]:
         recipient = _require(state["recipients"], recipient_id, "Recipient")
+        if campaign_id and recipient.get("campaign_id") != campaign_id:
+            raise OutreachError("Recipient not found.", 404)
         if recipient.get("status") == DEDUPED_STATUS:
             return {"ok": True, "recipient": recipient}
         recipient["status"] = status

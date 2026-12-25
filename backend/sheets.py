@@ -304,7 +304,7 @@ def _sheet_info(
 
     try:
         return {
-            "values": [row for row in csv.reader(io.StringIO(text))],
+            "values": list(csv.reader(io.StringIO(text))),
             "request_url": url,
             "used_tab": resolved_tab or "first sheet",
             "tab_exists": True,
@@ -313,10 +313,8 @@ def _sheet_info(
         raise SheetError(f"Could not parse the sheet as CSV: {error}") from error
 
 
-def _fetch_with_service_account(spreadsheet_id: str, sheet_tab: str) -> list[list[str]]:
-    info = _service_account_info()
-    if not info:
-        raise SheetError("No Google service account is configured.")
+def _service_account_token(info: dict[str, Any]) -> str:
+    """Mints an OAuth access token for the configured service account."""
     try:
         from google.auth.transport.requests import Request as GoogleRequest
         from google.oauth2 import service_account
@@ -324,7 +322,6 @@ def _fetch_with_service_account(spreadsheet_id: str, sheet_tab: str) -> list[lis
         raise SheetError(
             "Private Google Sheets need the google-auth package. Run pip install -r requirements.txt."
         ) from error
-
     try:
         credentials = service_account.Credentials.from_service_account_info(
             info,
@@ -333,24 +330,7 @@ def _fetch_with_service_account(spreadsheet_id: str, sheet_tab: str) -> list[lis
         credentials.refresh(GoogleRequest())
     except Exception as error:
         raise SheetError(f"Google service account authentication failed: {error}") from error
-
-    return [[str(cell) if cell is not None else "" for cell in row] for row in _sheet_info(
-        spreadsheet_id,
-        gid="",
-        sheet_tab=sheet_tab,
-        use_service_account=True,
-        bearer_token=credentials.token,
-    )["values"]]
-
-
-def _fetch_public_csv(spreadsheet_id: str, gid: str, sheet_tab: str) -> list[list[str]]:
-    return _sheet_info(
-        spreadsheet_id,
-        gid=gid,
-        sheet_tab=sheet_tab,
-        use_service_account=False,
-        bearer_token="",
-    )["values"]
+    return str(credentials.token or "")
 
 
 def fetch_table(
@@ -365,12 +345,10 @@ def fetch_table(
     service_account = _service_account_info() is not None
     source = "service_account" if service_account else "public_csv"
     bearer_token = ""
-    if service_account:
-        info = _service_account_info()
-        if info:
-            from google.oauth2 import service_account
-
-            bearer_token = info.get("client_email")
+    if service_account and sheet_tab:
+        # Only the tab-name check calls an authenticated API; a gid read of a
+        # public sheet never needs a token, so it cannot fail on a key problem.
+        bearer_token = _service_account_token(_service_account_info() or {})
 
     try:
         info = _sheet_info(
@@ -742,16 +720,6 @@ def _effective_mapping(
     return merged
 
 
-def _column_label_map(headers: list[str]) -> dict[str, str]:
-    """Maps the five target fields to their best sheet column name."""
-    mapping = auto_map_headers(headers)
-    for field in LEAD_FIELDS:
-        label = LEAD_FIELD_LABELS[field]
-        if label in headers:
-            mapping[field] = label
-    return mapping
-
-
 def fetch_leads(
     sheet_url: str,
     gid: str = "",
@@ -807,17 +775,6 @@ def fetch_leads(
     }
 
 
-TARGET_FIELDS = ("first_name", "position", "company_name", "personal_email", "business_email")
-
-LEAD_FIELD_LABELS = {
-    "first_name": "First Name",
-    "position": "Position / Job Title",
-    "company_name": "Company Name",
-    "personal_email": "Personal Email",
-    "business_email": "Business Email",
-}
-
-
 def _map_indicator(headers: list[str]) -> dict[str, dict[str, Any]]:
     """Per-target-field presence marker for the preview UI.
 
@@ -849,22 +806,6 @@ def _map_indicator(headers: list[str]) -> dict[str, dict[str, Any]]:
             "missing": not found,
         }
     return result
-
-
-def _extract_preview_fields(headers: list[str], column_map: dict[str, str]) -> dict[str, str]:
-    """Returns the value of each of the five target fields for one row."""
-    indexes: dict[str, int | None] = {}
-    for field in TARGET_FIELDS:
-        mapped = (column_map or {}).get(field) or ""
-        indexes[field] = _resolve_index(headers, mapped) if mapped else None
-
-    def cell(field: str) -> str:
-        index = indexes[field]
-        if index is None or index >= len(headers):
-            return ""
-        return str(headers[index]) if index < len(headers) else ""
-
-    return {field: cell(field) for field in TARGET_FIELDS}
 
 
 def _field_found(headers: list[str], field: str, column_map: dict[str, str] | None) -> bool:

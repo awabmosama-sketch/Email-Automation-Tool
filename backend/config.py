@@ -139,8 +139,8 @@ def _env_bool(name: str, default: bool) -> bool:
 
 # Sending limits. Never drop below 15 sends a day, even if an older .env
 # or deployment still carries the previous 5/day value.
-DAILY_LIMIT = max(15, int(os.getenv("DAILY_LIMIT", "15").strip() or "15"))
-DELAY_BETWEEN_EMAILS = 15  # seconds — warmup ke liye
+DAILY_LIMIT = _env_int("DAILY_LIMIT", 15, minimum=15)
+DELAY_BETWEEN_EMAILS = 15  # seconds, warm-up spacing for the batch sender
 
 # ---------------------------------------------------------------------------
 # Campaign queue
@@ -248,10 +248,6 @@ CAMPAIGN_DEFAULT_DELAY_MAX = max(
 )
 DEFAULT_WINDOW_START = _env_int("DEFAULT_WINDOW_START", 9, minimum=0, maximum=23)
 DEFAULT_WINDOW_END = _env_int("DEFAULT_WINDOW_END", 18, minimum=1, maximum=24)
-# Minutes east of UTC. 300 = PKT (UTC+5), 0 = UTC, -300 = EST.
-DEFAULT_TIMEZONE_OFFSET_MINUTES = _env_int(
-    "TIMEZONE_OFFSET_MINUTES", 300, minimum=-720, maximum=840
-)
 CAMPAIGN_TIMEZONE = os.getenv("CAMPAIGN_TIMEZONE", "UTC").strip() or "UTC"
 
 # Google Sheets ingestion. Link-shared sheets are read through the public CSV
@@ -262,7 +258,6 @@ GOOGLE_SHEETS_API_KEY = (
 )
 GOOGLE_SERVICE_ACCOUNT_JSON = os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
 GOOGLE_SERVICE_ACCOUNT_FILE = os.getenv("GOOGLE_SERVICE_ACCOUNT_FILE", "").strip()
-GOOGLE_SHEETS_TIMEOUT = 20
 
 # Key material used to encrypt stored SMTP/IMAP/OAuth credentials at rest.
 # Falls back to SESSION_SECRET so a deployment needs no extra variable, but a
@@ -323,7 +318,7 @@ OUTREACH_FILE = Path(os.getenv("OUTREACH_FILE", DATA_DIR / "outreach.json"))
 
 
 def validate_config():
-    """Check karta hai ke .env sahi se load hui hai ya nahi."""
+    """Raise if the SMTP settings needed by the batch sender are missing."""
     missing = []
     if not SMTP_HOST:
         missing.append("SMTP_HOST")
@@ -334,7 +329,7 @@ def validate_config():
 
     if missing:
         raise ValueError(
-            f"❌ Missing in .env: {', '.join(missing)}. "
+            f"Missing in .env: {', '.join(missing)}. "
             "Please check your .env file."
         )
-    print(f"✅ Config loaded. SMTP provider: {SMTP_PROVIDER}. Sender: {SMTP_USER}")
+    print(f"Config loaded. SMTP provider: {SMTP_PROVIDER}. Sender: {SMTP_USER}")

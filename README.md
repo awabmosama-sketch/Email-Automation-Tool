@@ -204,13 +204,14 @@ queue tick. Both call `imap_poll_once()`. A per-sender in-process lock prevents
 double fetching inside one process; across processes the lock is local, so run the
 poller from a single point.
 
-**Serverless (Vercel Hobby).** There is no resident watcher, and Hobby cron only
-runs daily, so replies are checked whenever the queue runs (every queue run polls
-due mailboxes before claiming sends) and whenever the console wakes the server on
-page load. A reply therefore stops follow-ups before the next send goes out, but
-detection can lag by up to a day while nobody has the console open. A host with a
-long-lived process, or a Pro plan with a sub-daily cron on `/api/queue/tick`,
-removes the lag.
+**Serverless (Vercel Hobby).** There is no resident watcher and Hobby cron only
+runs daily, so `.github/workflows/reply-check.yml` calls `POST /api/replies/check`
+every 5 minutes (GitHub's scheduler can delay runs under load). It needs the repo
+secret `CRON_SECRET` (same value as on Vercel) and optionally the repo variable
+`APP_URL` (defaults to the production URL baked into the workflow). Replies are also
+checked whenever the queue runs (every queue run polls due mailboxes before
+claiming sends) and whenever the console wakes the server on page load, so a reply
+stops follow-ups before the next send goes out even if the workflow is disabled.
 
 **Reply inbox.** A sender can send replies to a different connected account: in the
 sender editor, under reply tracking, choose **Where should replies go?**. Pick an
@@ -432,7 +433,9 @@ python -m backend.migrate_to_neon
 | `SESSION_SECRET` | Signs session cookies (7-day lifetime). Set it so sessions survive restarts. |
 | `SENDER_CREDENTIAL_KEY` | Fernet key encrypting stored sender passwords. Falls back to `SESSION_SECRET`. Generate with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. |
 | `SENDER_CREDENTIAL_KEY_LEGACY` | Only for rotating a previously used custom `SESSION_SECRET` (see runbook). |
-| `CRON_SECRET` | Shared secret for `/api/queue/tick`, `/api/replies/tick`, and `/api/outreach/webhook`. |
+| `CRON_SECRET` | Shared secret for `/api/queue/tick`, `/api/replies/tick`, `/api/replies/check`, `/api/replies/gmail-watch/renew`, and `/api/outreach/webhook`. Also set it as the GitHub repo secret `CRON_SECRET` for the reply-check workflow. |
+| `QUEUE_TICK_SECRET` | Optional override of `CRON_SECRET`. |
+| `AUTH_DISABLED` | Local development only: turns sign-in off even when `APP_EMAIL`/`APP_PASSWORD` are set. |
 
 #### Queue and scheduling
 
@@ -548,11 +551,13 @@ must be driven by cron:
 | Endpoint | Method | Auth | Purpose |
 |---|---|---|---|
 | `/api/queue/tick` | `GET` or `POST` | `Authorization: Bearer $CRON_SECRET`, `X-Queue-Secret`, or `?secret=` | Claim and send due recipients |
-| `/api/replies/tick` | `POST` | same | Poll IMAP for replies and bounces |
+| `/api/replies/tick` | `GET` or `POST` | same | Poll IMAP for replies and bounces |
+| `/api/replies/check` | `POST` | same (also a signed-in session) | One reply pass for every reply-tracking sender; called by the GitHub Actions workflow |
 
 Vercel sends `Authorization: Bearer <CRON_SECRET>` automatically. The repo's
 `vercel.json` currently contains a single daily queue cron
-(`0 9 * * *`); to run the queue continuously, add entries such as:
+(`0 9 * * *`); reply checks run from GitHub Actions (see above). On a plan that
+allows it, you can run the queue continuously by adding entries such as:
 
 ```json
 {
@@ -622,7 +627,7 @@ All routes are under `/` unless noted. Auth is a signed session cookie when
 | Sheets | `POST /api/sheets/preview` |
 | Queue | `GET/POST /api/queue/tick`, `POST /api/queue/wake` |
 | Settings | `GET/PUT /api/settings/serverless`, `PUT /api/outreach/limits` |
-| Replies | `POST /api/replies/tick` |
+| Replies | `GET/POST /api/replies/tick`, `POST /api/replies/check`, `GET /api/replies/status`, `POST /api/replies/gmail-watch/renew` |
 | Feedback | `POST /api/outreach/webhook` |
 
 Webhook body:
@@ -714,8 +719,9 @@ policy or missing DNS authentication.
   local to a process. Run the worker, or one cron, from a single place.
 - **File mode is development-only.** Outside development the app refuses to start
   the worker or accept a queue tick without `DATABASE_URL`.
-- **One cron entry by default.** `vercel.json` ships a daily queue cron; tighten it
-  (and add the replies cron) to match your plan.
+- **One Vercel cron entry by default.** `vercel.json` ships a daily queue cron;
+  reply checks run every 5 minutes from GitHub Actions (`reply-check.yml`), which
+  needs the `CRON_SECRET` repo secret. Tighten the queue cron to match your plan.
 - **Outlook/M365 and legacy Gmail variables.** `GMAIL_USER` / `GMAIL_APP_PASSWORD`
   work only when `SMTP_PROVIDER=gmail`.
 
