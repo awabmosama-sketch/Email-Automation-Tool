@@ -346,7 +346,7 @@ async def security_headers(request: Request, call_next):
         headers.setdefault("Content-Security-Policy", SECURITY_CSP)
     if _is_https(request):
         headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-    if path.startswith("/api/") or path.startswith("/pitch/") or path in {"/login", "/", "/unsubscribe"}:
+    if path.startswith("/api/") or path.startswith("/pitch/") or path in {"/login", "/", "/composer", "/unsubscribe"}:
         headers.setdefault("Cache-Control", "no-store")
 
     return response
@@ -731,6 +731,12 @@ def build_preview(contact: ContactRequest) -> dict[str, str]:
 
 
 @app.get("/", include_in_schema=False)
+def home() -> RedirectResponse:
+    return RedirectResponse("/campaigns", status_code=307)
+
+
+@app.get("/composer", include_in_schema=False)
+@app.get("/composer/", include_in_schema=False)
 def frontend() -> FileResponse:
     return FileResponse(FRONTEND_FILE)
 
